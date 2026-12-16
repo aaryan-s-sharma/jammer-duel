@@ -60,6 +60,33 @@ def test_hostile_input_is_clamped():
     assert e.parse_jam("junk", 8).mode == "continuous"
 
 
+def test_gold_pays_whoever_wins_it():
+    env = e.Env(e.LINKS[0], (0.0,) * 8, gold=2)
+    rng = np.random.default_rng(5)
+    on_gold = e.TxConfig((0, 0, 4, 0, 0, 0, 0, 0), "QPSK", "none")
+    elsewhere = e.TxConfig((4, 0, 0, 0, 0, 0, 0, 0), "QPSK", "none")
+    flood = e.JamConfig((0, 0, 8, 0, 0, 0, 0, 0))
+    won = e.simulate(on_gold, QUIET, env, rng)
+    plain = e.simulate(elsewhere, flood, env, rng)
+    assert abs(won["points"] - e.GOLD * plain["points"]) <= 2 and won["stolen"] == 0
+    assert plain["stolen"] == 0 and plain["goldBonus"] == 0
+    lost = e.simulate(e.TxConfig(on_gold.tokens, "64QAM", "none"), flood, env, rng)
+    assert lost["points"] < 5 and lost["stolen"] == e.STEAL_CAP
+    swarm = e.TxConfig((0, 2, 2, 2, 0, 0, 0, 0), "64QAM", "none", "spread")
+    assert e.simulate(swarm, e.JamConfig((3, 3, 3, 3, 0, 0, 0, 0)), env, rng)["stolen"] == 0
+
+
+def test_expected_score_matches_simulation():
+    rng = np.random.default_rng(6)
+    for i in range(45):
+        env = e.make_env(e.LINKS[i % 3], rng)
+        env = e.Env(env.link, env.noise, e.pick_gold(env, rng))
+        tx, jam = e.random_tx(env, rng), e.random_jam(env, rng)
+        runs = [e.simulate(tx, jam, env, rng) for _ in range(60)]
+        net = np.mean([r["points"] - r["stolen"] for r in runs])
+        assert abs(net - e.expected_net(tx, jam, env)) < 16, (tx, jam, net)
+
+
 def test_no_tokens_is_zero():
     r = e.simulate(e.TxConfig((0,) * 8), QUIET, e.Env(e.LINKS[0], (0,) * 8), np.random.default_rng(4))
     assert r["bits"] == 0 and r["shannon"] == 0

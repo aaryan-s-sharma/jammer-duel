@@ -27,9 +27,10 @@ def main(seeds=3, n_tx=700, n_jam=250):
     for link, seed in itertools.product(e.LINKS, range(seeds)):
         rng = np.random.default_rng(seed)
         env = e.make_env(link, rng)
+        env = e.Env(link, env.noise, e.pick_gold(env, rng))
         txs = list({e.random_tx(env, rng) for _ in range(n_tx)})
         jams = list({e.random_jam(env, rng) for _ in range(n_jam)})
-        M = np.array([[e.expected_points(t, j, env) for j in jams] for t in txs])
+        M = np.array([[e.expected_net(t, j, env) for j in jams] for t in txs])
         x, v = solve(M)
         y, _ = solve(-M.T)
         mix = collections.defaultdict(collections.Counter)
@@ -39,8 +40,10 @@ def main(seeds=3, n_tx=700, n_jam=250):
             mix["code"][t.code] += w
             mix["mode"][t.mode] += w
             mix["channels"][k] += w
+            mix["takes the gold"][t.mode == "multiplex" and t.tokens[env.gold] > 0] += w
         for j, w in zip(jams, y):
             mix["jam mode"][j.mode] += w
+            mix["jam on gold"][j.tokens[env.gold]] += w
             mix["jam channels"][sum(a > 0 for a in j.tokens)] += w
         print(f"\n{link.name}, seed {seed}: fair value {v:.0f} points | best unjammed {M.max():.0f}"
               f" | best single tx guarantees {M.min(1).max():.0f}"
