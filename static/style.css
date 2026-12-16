@@ -88,10 +88,10 @@ label{}
 .brief{color:#fff;font-size:24px;min-height:1.4em}
 .alert{background:var(--jam);color:#2b0718;padding:7px 12px;margin:10px 4px 8px;--b:#ffc2d8;animation:shake .4s steps(4) 2}
 @keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
-#screen{display:block;width:100%;height:clamp(220px,38vh,380px);margin:8px 0 4px;touch-action:manipulation;cursor:crosshair}
+#screen{display:block;width:100%;height:clamp(180px,29vh,380px);margin:8px 0 4px;touch-action:manipulation;cursor:crosshair}
 .cols{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));margin-left:44px;gap:6px}
 .col{text-align:center;display:grid;gap:5px;align-content:start}
-.col .info{font-size:19px;line-height:1.15;min-height:2.3em;color:var(--dim)}
+.col .info{font-size:19px;line-height:1;min-height:44px;white-space:nowrap;color:var(--dim)}
 .col .n{font:400 34px/.9 Jersey;color:#7d70ae}
 .col.on .n{color:var(--me)}
 .tok{background:#33285c;color:#fff;border:0;font:400 28px/1 Jersey;height:38px;cursor:pointer;width:100%;box-shadow:inset 0 -4px 0 #1f183a}
@@ -148,7 +148,7 @@ dialog h3,legend,dt{font-size:25px}
 dialog{background:var(--panel);color:var(--text);padding:24px 28px;max-width:660px;max-height:88vh;overflow:auto}
 dialog::backdrop{background:rgba(10,6,28,.78)}
 dialog h2{font:400 48px/1 Jersey;color:var(--tx);margin-bottom:8px} dialog h3{margin-top:14px;color:#fff}
-dialog ul{margin:6px 0;padding-left:20px} dialog li{margin-bottom:5px} dialog li::marker{content:"■ ";color:var(--jam)}
+dialog ul{margin:6px 0;padding-left:20px} dialog li{margin-bottom:5px} dialog ul li::marker{content:"■ ";color:var(--jam)}
 #net{position:fixed;inset:0 0 auto;background:#a3174d;color:#fff;text-align:center;padding:6px;z-index:10}
 
 @media(max-width:980px){.bench{grid-template-columns:minmax(0,1fr)}}
@@ -167,3 +167,33 @@ dialog ul{margin:6px 0;padding-left:20px} dialog li{margin-bottom:5px} dialog li
 
 /* the main action stays reachable however long the panel is */
 #lockBtn,#readyBtn{position:sticky;bottom:12px;z-index:2}
+
+/* ---- loadouts, lights and gold ---- */
+:root{--gold:#ff9a2e;--good:#7be08a;--mid:#ffc36b;--bad:#ff8f8f}
+.good,.col .info.good{color:var(--good)} .col .info.risky{color:var(--mid)} .bad,.col .info.bad{color:var(--bad)}
+.col .info b{display:block;font-size:23px;color:inherit}
+.col .info small{font-size:18px;color:var(--dim)}
+.col .info .lure{color:var(--gold)}
+.col.gold{outline:3px dotted var(--gold);outline-offset:1px}
+.coin{display:inline-block;background:var(--gold);color:#2a1400;padding:0 7px;margin-right:4px;box-shadow:inset 0 -3px 0 #c96a10}
+.tokens{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;min-height:16px}
+.tokens i{width:16px;height:16px;background:var(--me);box-shadow:inset -3px -3px 0 rgba(0,0,0,.28)}
+.tokens i.used{background:#33285c}
+.opts.cards .opt span{white-space:normal;align-content:start;height:100%;padding:6px 9px}
+.opts.cards b{font-size:26px;line-height:1;display:flex;justify-content:space-between;align-items:center;color:inherit}
+.opts.cards em{font-style:normal;font-size:17px;line-height:1.1;background:var(--good);color:#0e2b14;padding:1px 5px}
+.opts.cards small{line-height:1.1}
+.opts.cards .pips{letter-spacing:.06em;margin-top:3px;white-space:nowrap}
+.adv{padding:2px 0 6px;display:block;margin:0 auto}
+.label{margin-top:6px}
+.row.even .key{flex:1;font-size:26px}
+.gold-box{background:var(--deep);padding:9px 12px;margin:14px 4px;display:grid;box-shadow:0 -4px 0 var(--edge),0 4px 0 var(--edge),-4px 0 0 var(--edge),4px 0 0 var(--edge)}
+.gold-box strong{font-size:30px;line-height:1}
+.gold-box.tx{background:var(--gold);color:#2a1400;animation:pop .3s steps(3)} .gold-box.jam{background:var(--jam);color:#2b0718;animation:shake .4s steps(4) 2}
+.gold-box:is(.tx,.jam) strong{color:inherit}
+@keyframes pop{from{transform:scale(.7)}}
+#notes{margin-top:12px}
+details{margin:8px 0} summary{cursor:pointer;color:var(--dim);text-decoration:underline;text-underline-offset:4px}
+details p{font-size:20px;color:var(--dim);margin-top:6px}
+dialog ol{margin:6px 0;padding-left:26px}
+@media(max-width:700px){.col .info.info{min-height:20px}.col .info b{font-size:17px}.col .info small{display:none}.tokens i{width:13px;height:13px}}

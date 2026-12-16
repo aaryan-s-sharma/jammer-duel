@@ -1,12 +1,21 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const C = { grid: "#2c2350", trace: "#9a8fd6", tx: "#ffd23f", jam: "#ff5c96", text: "#b3a9da" };
+const C = { grid: "#2c2350", trace: "#9a8fd6", tx: "#ffd23f", jam: "#ff5c96", text: "#b3a9da", gold: "#ff9a2e" };
 const RANKS = [[0, "Dead air"], [1, "Mostly static"], [50, "Weak signal"], [95, "Solid copy"], [140, "Loud and clear"], [200, "Full bars!"]];
 const rankOf = p => RANKS.filter(([min]) => p >= min).pop()[1];
 const BITS = { BPSK: 1, QPSK: 2, "16QAM": 4, "64QAM": 6 };
 const DATA = { none: 84, hamming: 48, rep3: 28 };
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const lin = d => 10 ** (d / 10), db = x => 10 * Math.log10(x);
+const LOADOUTS = {
+  Sprint: { mod: "16QAM", code: "none", mode: "multiplex", speed: 4, tough: 1, text: "Fast and fragile" },
+  Cruise: { mod: "16QAM", code: "hamming", mode: "multiplex", speed: 3, tough: 2, text: "Balanced" },
+  Tank: { mod: "QPSK", code: "rep3", mode: "multiplex", speed: 1, tough: 4, text: "Slow and tough" },
+  Swarm: { mod: "QPSK", code: "hamming", mode: "spread", speed: 1, tough: 5, text: "Same data on every channel. No gold" },
+};
+const loadoutOf = t => Object.keys(LOADOUTS).find(n => ["mod", "code", "mode"].every(k => LOADOUTS[n][k] === t[k]));
+const pips = n => "■".repeat(n) + "□".repeat(5 - n);
+let advanced = false; try { advanced = localStorage.getItem("advanced") === "yes"; } catch {}
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 let ws, S = null, need = null, cfg = null, loaded = null, endsAt = 0, fuseMs = 1, revealAt = 0, celebrated = false, shownF = 1, retry = 0, first = null;
@@ -76,7 +85,7 @@ function header() {
 }
 
 // Hold back the newest points until the burst has finished playing out.
-function showScore(el, f) { const who = +el.dataset.who; el.textContent = S.scores[who] - (f < 1 && who === S.tx ? S.report.points : 0); }
+function showScore(el, f) { const who = +el.dataset.who; el.textContent = S.scores[who] - (f < 1 ? who === S.tx ? S.report.points : S.report.stolen : 0); }
 
 let lan = null;
 async function lobby() {
@@ -96,20 +105,29 @@ const TX_OPTS = [
   ["code", "Protection", "three", [["none", "None"], ["hamming", "Hamming"], ["rep3", "Repeat ×3"]]],
   ["mode", "Use of channels", "two", [["multiplex", "Split", "different data on each"], ["spread", "Spread", "same data on all"]]],
 ];
-const JAM_OPTS = [["mode", "Jamming style", "", [["continuous", "Continuous", "on all the time"], ["pulsed", "Pulsed", "¼ of the time, 4× power"]]]];
+const JAM_OPTS = [["mode", "Jamming style", "", [["continuous", "Steady", "on all the time"], ["pulsed", "Pulsed", "short bursts, 4× power"]]]];
 
+function buildLoadouts() {
+  const now = loadoutOf(cfg);
+  $("options").innerHTML = `<fieldset><legend>Loadout</legend><div class="opts two cards">${Object.entries(LOADOUTS).map(([n, l]) =>
+    `<label class="opt"><input type="radio" name="loadout" value="${n}" ${n === now ? "checked" : ""}><span><b>${n}${n === S.link.start ? "<em>good here</em>" : ""}</b>
+      <small>${l.text}</small><small class="pips">Speed ${pips(l.speed)}<br>Tough ${pips(l.tough)}</small></span></label>`).join("")}</div></fieldset>`;
+  $("options").onchange = e => { const { mod, code, mode } = LOADOUTS[e.target.value]; Object.assign(cfg, { mod, code, mode }); Sound.pick(); changed(); };
+}
 function buildOptions() {
+  $("advBtn").hidden = !amTx(); $("advBtn").textContent = advanced ? "Back to loadouts" : "Advanced settings";
+  if (amTx() && !advanced) return buildLoadouts();
   $("options").innerHTML = (amTx() ? TX_OPTS : JAM_OPTS).map(([k, title, cls, opts]) =>
     `<fieldset><legend>${title}</legend><div class="opts ${cls}">${opts.map(([v, l, s]) =>
       `<label class="opt"><input type="radio" name="${k}" value="${v}" ${cfg[k] === v ? "checked" : ""}><span>${l}<small data-k="${k}" data-v="${v}">${s || ""}</small></span></label>`).join("")}</div></fieldset>`).join("");
   $("options").onchange = e => { cfg[e.target.name] = e.target.value; Sound.pick(); changed(); };
 }
 function buildCols() {
-  $("cols").innerHTML = S.noise.map((_, c) => `<div class="col" data-c="${c}">
+  $("cols").innerHTML = S.noise.map((_, c) => `<div class="col${c === S.gold ? " gold" : ""}" data-c="${c}">
+    <span class="info"></span>
     <button class="tok" data-d="1" type="button" aria-label="Add a token to channel ${c + 1}">+</button>
     <span class="n" aria-label="Tokens on channel ${c + 1}"></span>
-    <button class="tok" data-d="-1" type="button" aria-label="Remove a token from channel ${c + 1}">−</button>
-    <span class="info"></span></div>`).join("");
+    <button class="tok" data-d="-1" type="button" aria-label="Remove a token from channel ${c + 1}">−</button></div>`).join("");
 }
 const spent = () => cfg.tokens.reduce((a, b) => a + b, 0);
 function addToken(c, d) {
@@ -124,77 +142,100 @@ function survives(c) {
   const p = cfg.tokens[c] * lin(S.link.txDb), room = p / lin(need[cfg.mod][cfg.code]) - lin(S.noise[c]);
   return room < 0 ? -1 : Math.floor(room / lin(S.link.jamDb));
 }
+/* Plain-language verdict for one channel: [css class, big word, small print]. */
+function verdict(c) {
+  const t = cfg.tokens[c]; if (!t) return ["", "", ""];
+  if (!amTx()) {        // how hard this hits a typical two-token signal
+    const left = db(2 * lin(S.link.txDb) / (lin(S.noise[c]) + t * lin(S.link.jamDb)));
+    const stops = n => left < need[LOADOUTS[n].mod][LOADOUTS[n].code];
+    return stops("Tank") ? ["good", "Heavy", "stops most"] : stops("Cruise") ? ["good", "Solid", "stops Cruise"] : stops("Sprint") ? ["risky", "Light", "stops Sprint"] : ["bad", "Too light", "add more"];
+  }
+  if (cfg.mode === "spread") {
+    const snr = db(cfg.tokens.reduce((a, n, i) => a + n * lin(S.link.txDb - S.noise[i]), 0));
+    return snr < need[cfg.mod][cfg.code] ? ["bad", "Too weak", "add channels"] : ["good", "Linked", "all in one"];
+  }
+  const s = survives(c);
+  return s < 0 ? ["bad", "Too weak", "won't arrive"] : s === 0 ? ["risky", "Risky", "1 jam kills"] : ["good", "Strong", `takes ${plural(s, "jam")}`];
+}
 function estimate() {
   const per = 672 * BITS[cfg.mod] / 84 * DATA[cfg.code], on = cfg.tokens.map((t, c) => t ? c : -1).filter(c => c >= 0);
   if (!on.length) return "Put tokens on at least one channel, or nothing gets sent.";
-  const pts = n => Math.min(S.link.cap, Math.round(100 * n * per / S.link.par));
+  const pts = n => Math.min(S.link.cap, Math.round(100 * n * per / S.link.par)), bonus = cfg.mode !== "spread" && on.includes(S.gold) && survives(S.gold) >= 0 ? S.goldWorth - 1 : 0;
   if (cfg.mode === "spread") {
     const snr = db(on.reduce((a, c) => a + cfg.tokens[c] * lin(S.link.txDb - S.noise[c]), 0)), m = snr - need[cfg.mod][cfg.code];
-    return m >= 0 ? `Unjammed, this scores about ${pts(1)}. Combined signal is ${m.toFixed(0)} dB above what it needs.`
-      : `Combined signal is ${(-m).toFixed(0)} dB too weak, even unjammed.`;
+    return m >= 0 ? `Scores about ${pts(1)} if it gets through.` : "Too weak, even with no jamming.";
   }
   const ok = on.filter(c => survives(c) >= 0).length;
-  return ok ? `Unjammed, this scores about ${pts(ok)}.` + (ok < on.length ? ` ${plural(on.length - ok, "channel")} too weak.` : "")
-    : "Every channel is too weak for this, even unjammed.";
+  return ok ? `Scores about ${pts(ok + bonus)} if nothing gets jammed.` : "Every channel is too weak for this, even with no jamming.";
 }
 
 function updatePlan() {
   const mine = S.locked[S.you], tx = amTx(), left = S.budget - spent(), foe = S.names[1 - S.you];
-  $("brief").textContent = tx ? `${S.link.blurb} You have ${plural(left, "power token")} left.`
-    : `Guess where the signal will be. You have ${plural(left, "jamming token")} left.`;
+  $("brief").innerHTML = `<span class="coin">×${S.goldWorth}</span> ${tx ? `Channel ${S.gold + 1} is gold. Get it through for triple points, or lose them to the jammer.`
+    : `Channel ${S.gold + 1} is gold. If they use it and you stop it, you steal the points.`}`;
+  $("tokens").innerHTML = `<i></i>`.repeat(left) + `<i class="used"></i>`.repeat(S.budget - left); $("tokens").setAttribute("aria-label", `${plural(left, "token")} left`);
   if (S.scanned && $("alert").hidden) Sound.scan();
   $("alert").hidden = !S.scanned; $("alert").textContent = `${foe} just scanned you and saw where your power was. Move it, or bluff.`;
   for (const el of $("cols").children) {
     const c = +el.dataset.c, t = cfg.tokens[c]; el.classList.toggle("on", t > 0);
     el.querySelector(".n").textContent = t;
-    el.children[0].disabled = mine || left <= 0; el.children[2].disabled = mine || !t;
-    let info = "";
-    if (tx && t && cfg.mode === "multiplex") { const s = survives(c); info = s < 0 ? "too weak" : s === 0 ? "dies to any jamming" : `survives ${plural(s, "jam token")}`; }
-    if (!tx && t) info = `+${(db(lin(S.noise[c]) + t * lin(S.link.jamDb)) - S.noise[c]).toFixed(0)} dB noise`;
-    el.querySelector(".info").textContent = info;
+    el.querySelector("[data-d='1']").disabled = mine || left <= 0; el.querySelector("[data-d='-1']").disabled = mine || !t;
+    const [cls, word, why] = verdict(c), info = el.querySelector(".info");
+    info.className = "info " + cls; info.innerHTML = word ? `<b>${word}</b><small>${why}</small>` : c === S.gold ? "<b class='lure'>Gold</b><small>empty</small>" : "";
   }
   for (const r of $("options").querySelectorAll("input")) r.disabled = mine;
-  if (tx) for (const s of $("options").querySelectorAll("small")) {
+  if (tx && advanced) for (const s of $("options").querySelectorAll("small")) {
     if (s.dataset.k === "mod") s.textContent = `${need[s.dataset.v][cfg.code].toFixed(0)} dB`;
     if (s.dataset.k === "code") s.textContent = { none: "full speed", hamming: "57% speed", rep3: "33% speed" }[s.dataset.v];
   }
-  $("estimate").textContent = tx ? estimate() : S.scan ? "Scan done. The yellow outline shows where the power was at that moment." :
-    "Pulse when steady noise would fall short. Stay steady once it is strong enough to drown them.";
+  $("estimate").textContent = tx ? estimate() : S.scan ? "The yellow outline shows where their power was when you scanned." :
+    "Pulse when your noise looks too light. Stay steady once it is heavy.";
   $("scanBtn").hidden = tx; $("scanBtn").disabled = !S.scanLeft || mine;
   $("scanBtn").textContent = S.scanLeft ? "Scan the transmitter" : "Scan used this turn";
   $("lockBtn").textContent = mine ? "Unlock and change" : "Lock in";
   $("foe").textContent = S.locked[1 - S.you] ? `${foe} is locked in` : `${foe} is choosing`;
-  $("legend").textContent = tx ? "Yellow: your signal. Dashed: the level it must clear to be decoded. Violet blocks: background noise."
-    : "Pink: your jamming. Violet blocks: background noise. Quiet channels are the tempting ones.";
+  $("legend").textContent = tx ? "Keep yellow above the white line. Violet is background noise, so low violet means a quiet channel."
+    : "Pink is your jamming. Low violet means a quiet channel, which is where they'd like to be.";
 }
 
 /* ---------- reveal ---------- */
 const label = (t, kind) => {
   const on = t.tokens.map((n, c) => n ? `ch ${c + 1}${n > 1 ? ` (${n})` : ""}` : "").filter(Boolean).join(", ") || "no channels";
-  return kind === "tx" ? [`${t.mod.replace("QAM", "-QAM")}, ${{ none: "no protection", hamming: "Hamming(7,4)", rep3: "repeat ×3" }[t.code]}, ${t.mode === "spread" ? "spread" : "split"}`, on]
-    : [t.mode === "pulsed" ? "Pulsed" : "Continuous", on];
+  return kind === "tx" ? [`${loadoutOf(t) ? loadoutOf(t) + ": " : ""}${t.mod.replace("QAM", "-QAM")}, ${{ none: "no protection", hamming: "Hamming(7,4)", rep3: "repeat ×3" }[t.code]}, ${t.mode === "spread" ? "spread" : "split"}`, on]
+    : [t.mode === "pulsed" ? "Pulsed" : "Steady", on];
 };
+/* The story of the golden channel this burst: [css class, headline, detail, sound]. */
+function goldStory(R) {
+  const g = S.gold, sent = R.tx.tokens[g] > 0 && R.tx.mode !== "spread", hit = R.jam.tokens[g] > 0, [t, j] = [S.names[S.tx], S.names[1 - S.tx]];
+  if (sent && R.stolen > R.goldBonus) return ["jam", `Gold stolen! +${R.stolen}`, `${j} stopped channel ${g + 1} and takes the points.`, "steal"];
+  if (sent && R.goldBonus > 0) return ["tx", `Gold banked! +${R.goldBonus} bonus`, R.stolen ? `${j} still grabbed ${R.stolen} of it.` : hit ? "Straight through the jamming." : `${j} left it wide open.`, "coin"];
+  if (sent) return ["", "Gold missed", "It was on the gold, but nothing extra got through.", ""];
+  if (hit) return ["tx", "Bluffed!", `${j} spent ${plural(R.jam.tokens[g], "token")} guarding gold nobody sent.`, "coin"];
+  return ["", "Gold untouched", "Nobody went for it.", ""];
+}
 function buildReveal() {
   const R = S.report;
-  $("cols").innerHTML = R.channels.map((ch, c) => `<div class="col"><canvas data-c="${c}" width="160" height="160" role="img"
+  $("cols").innerHTML = R.channels.map((ch, c) => `<div class="col${c === S.gold ? " gold" : ""}"><canvas data-c="${c}" width="160" height="160" role="img"
     aria-label="Channel ${c + 1}: ${ch.packets ? `${ch.ok} of ${ch.packets} packets` : "unused"}"></canvas>
     <div class="strip">${ch.strip.map(() => "<i></i>").join("")}</div>
-    <span class="info">${ch.packets ? `${ch.sinr} dB<br>${ch.ok}/${ch.packets}` : "unused"}</span></div>`).join("");
+    <span class="info">${ch.packets ? `<b>${Math.round(100 * ch.ok / ch.packets)}%</b><small>got through</small>` : "<small>unused</small>"}</span></div>`).join("");
   const set = (id, kind) => { const [a, b] = label(R[kind], kind); return `<div style="--c:${C[kind]}"><dt></dt><dd>${a}<br>${b}</dd></div>`; };
   $("setups").innerHTML = set(0, "tx") + set(1, "jam");
   const dt = $("setups").querySelectorAll("dt");
   dt[0].textContent = S.names[S.tx] + " sent"; dt[1].textContent = S.names[1 - S.tx] + " jammed";
   $("notes").replaceChildren(...R.notes.map(n => Object.assign(document.createElement("p"), { textContent: n })));
-  $("alert").hidden = true;
-  $("brief").textContent = `${R.bits.toLocaleString()} of ${R.sent.toLocaleString()} bits got through.`;
-  $("pointsFor").textContent = `for ${S.names[S.tx]}. An even burst is 100, the most is ${S.link.cap}.`;
-  $("legend").textContent = R.tx.mode === "spread" ? "Each square is what one channel received. Pink crosses are wrong symbols. All copies are combined, so the packet count is shared."
-    : "Each square is the constellation received on that channel. Pink crosses are wrong symbols. Yellow blocks are packets that survived.";
-  paintReveal(0); Scene.burst(R);
+  $("theory").hidden = !R.theory.length;
+  $("theoryText").replaceChildren(...R.theory.map(n => Object.assign(document.createElement("p"), { textContent: n })));
+  $("alert").hidden = true; $("tokens").innerHTML = "";
+  $("brief").textContent = R.sent ? `${Math.round(100 * R.bits / R.sent)}% of the data got through.` : "Nothing was sent.";
+  $("pointsFor").textContent = `for ${S.names[S.tx]}. Around 100 is an even burst.`;
+  $("legend").textContent = R.tx.mode === "spread" ? "Each square is what one channel received. Neat dots are clean, pink crosses are errors. All copies are combined."
+    : "Each square is what that channel received. Neat dots are clean, pink crosses are errors. Yellow blocks are packets that made it.";
+  paintReveal(0); Scene.burst(R, S.gold);
 }
 function paintReveal(f) {
   const R = S.report;
-  $("points").textContent = Math.round(R.points * f); $("rank").textContent = f < 1 ? "" : rankOf(R.points);
+  $("points").textContent = Math.round(R.points * f); $("rank").textContent = f < 1 ? "" : rankOf(R.points); showGold(f);
   for (const i of [0, 1]) if ($("s" + i).children[1].dataset.who) showScore($("s" + i).children[1], f);
   document.querySelectorAll(".strip").forEach((s, c) => [...s.children].forEach((i, k, a) => i.classList.toggle("ok", !!R.channels[c].strip[k] && k < f * a.length)));
   for (const cv of $("cols").querySelectorAll("canvas")) {
@@ -207,6 +248,13 @@ function paintReveal(f) {
       else g.fillRect(x - 2, y - 2, 5, 5);
     });
   }
+}
+let told = null;
+function showGold(f) {
+  const box = $("goldBox"); box.hidden = f < 1; if (f < 1) { told = null; return; }
+  if (told === S.id) return; told = S.id;
+  const [cls, head, text, sound] = goldStory(S.report); box.className = "gold-box " + cls;
+  box.children[0].textContent = head; box.children[1].textContent = text; if (sound) Sound[sound]();
 }
 function updateReveal() {
   const last = S.stint === S.stints - 1 && S.burst === S.bursts - 1, swap = S.burst === S.bursts - 1;
@@ -225,6 +273,8 @@ function over() {
   row(t.createTHead(), "th", ["Points when transmitting", "You", foe]);
   const body = t.createTBody();
   S.links.forEach((n, l) => row(body, "td", [n, sum(l, S.you).join(" + "), sum(l, 1 - S.you).join(" + ")]));
+  const took = p => S.history.filter(h => h.tx !== p).reduce((n, h) => n + h.stolen, 0);
+  row(body, "td", ["Gold stolen while jamming", took(S.you), took(1 - S.you)]);
   row(t.createTFoot(), "td", ["Total", a, b]);
   $("rematchBtn").disabled = S.ready[S.you] || !S.online[1 - S.you];
   $("rematchInfo").textContent = !S.online[1 - S.you] ? `${foe} has left the room.` : S.ready[S.you] ? `Waiting for ${foe}.` : S.ready[1 - S.you] ? `${foe} wants a rematch.` : "";
@@ -246,6 +296,11 @@ function spectrum(cv, d) {
   if (x0) for (let v = 0; v <= 30; v += 10) g.fillText(v === 30 ? "30 dB" : v, x0 - 6, Y(v));
   g.textAlign = "center"; for (let c = 0; c < 8; c++) g.fillText((small ? "" : "ch ") + (c + 1), x0 + (c + .5) * cw, h - 10);
 
+  if (d.gold >= 0) {                                             // the golden channel shimmers
+    const l = Math.round(x0 + d.gold * cw), beat = Math.floor(performance.now() / 160);
+    g.fillStyle = C.gold; g.globalAlpha = .13; g.fillRect(l, top, cw, base - top); g.globalAlpha = 1;
+    for (let k = 0, y = top; y < base; y += B * 2, k++) if ((k + beat) % 4) { g.fillRect(l, y, B / 2, B); g.fillRect(l + cw - B / 2, y, B / 2, B); }
+  }
   // Each hump is a row of LED columns. `level` gives linear power for a channel.
   const humps = (level, color, jitter) => {
     for (let c = 0; c < 8; c++) {
@@ -278,7 +333,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   if (now - drawn < 80 || $("game").hidden || !S) return; drawn = now;
   const left = Math.max(0, Math.ceil((endsAt - now) / 1000));
-  const base = { noise: S.noise, txDb: S.link.txDb, jamDb: S.link.jamDb };
+  const base = { noise: S.noise, gold: S.gold, txDb: S.link.txDb, jamDb: S.link.jamDb };
   if (S.phase === "plan") {
     $("clock").textContent = left; $("clock").classList.toggle("low", left <= 8);
     $("fuse").style.width = Math.max(0, Math.min(100, (endsAt - now) / fuseMs * 100)) + "%";
@@ -300,7 +355,9 @@ function begin(m) { $("homeError").textContent = ""; loaded = null; connect({ ..
 function join() { $("code").value.trim().length === 4 ? begin({ t: "join", code: $("code").value }) : $("homeError").textContent = "Room codes are four letters."; }
 $("homeForm").onsubmit = e => { e.preventDefault(); document.activeElement === $("code") || $("code").value.trim() ? join() : begin({ t: "create" }); };
 $("createBtn").onclick = e => { e.preventDefault(); begin({ t: "create" }); };
-$("soloBtn").onclick = () => begin({ t: "solo" });
+$("easyBtn").onclick = () => begin({ t: "solo", level: "easy" });
+$("hardBtn").onclick = () => begin({ t: "solo", level: "hard" });
+$("advBtn").onclick = () => { advanced = !advanced; try { localStorage.setItem("advanced", advanced ? "yes" : "no"); } catch {} Sound.pick(); buildOptions(); updatePlan(); };
 $("joinBtn").onclick = join;
 $("copyBtn").onclick = async () => {
   $("invite").select();

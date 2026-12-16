@@ -24,14 +24,18 @@
     <label for="name">Your name</label>
     <input id="name" maxlength="16" placeholder="Player">
     <button class="key primary big" type="submit" id="createBtn">Create a room</button>
-    <button class="key big" type="button" id="soloBtn">Play the bot</button>
+    <span class="label">Or practise against a bot</span>
+    <div class="row even">
+      <button class="key" type="button" id="easyBtn">Easy bot</button>
+      <button class="key" type="button" id="hardBtn">Hard bot</button>
+    </div>
+    <button class="link" type="button" data-open="guide">How to play (1 minute)</button>
     <label for="code">Have a room code?</label>
     <div class="row">
       <input id="code" maxlength="4" placeholder="ABCD" class="code-input">
       <button class="key" type="button" id="joinBtn">Join room</button>
     </div>
     <p id="homeError" class="error" role="alert"></p>
-    <button class="link" type="button" data-open="guide">How to play</button>
   </form>
 </main>
 
@@ -68,6 +72,7 @@
     <section class="screen" aria-label="Spectrum">
       <p id="brief" class="brief"></p>
       <div id="alert" class="alert" role="alert" hidden></div>
+      <p id="tokens" class="tokens" role="img"></p>
       <canvas id="screen"></canvas>
       <div id="cols" class="cols"></div>
       <p id="legend" class="legend"></p>
@@ -79,6 +84,7 @@
         <div class="fuse" aria-hidden="true"><i id="fuse"></i></div>
         <div id="options"></div>
         <p id="estimate" class="estimate"></p>
+        <button class="link adv" id="advBtn" type="button"></button>
         <button class="key jam wide" id="scanBtn" type="button">Scan the transmitter</button>
         <button class="key primary big" id="lockBtn" type="button"></button>
       </div>
@@ -86,8 +92,10 @@
         <p id="rank" class="rank"></p>
         <p class="points"><b id="points"></b> <span>points</span></p>
         <p id="pointsFor"></p>
-        <dl id="setups"></dl>
+        <div id="goldBox" class="gold-box" role="status" hidden><strong></strong><span></span></div>
         <div id="notes"></div>
+        <dl id="setups"></dl>
+        <details id="theory"><summary>The theory behind it</summary><div id="theoryText"></div></details>
         <button class="key primary big" id="readyBtn" type="button"></button>
         <p id="readyInfo" class="dim"></p>
       </div>
@@ -111,24 +119,31 @@
 
 <dialog id="guide">
   <h2>How to play</h2>
-  <p>A match covers three links: open field, long haul, and jammer next door. On each, you transmit
-    for two bursts and jam for two bursts. Only the transmitter scores. 100 points is an even burst, and 250 is the most one burst can score. Most points wins.</p>
-  <h3>Transmitting</h3>
-  <p>Put power tokens on channels. Your signal has to clear the dashed line to be decoded, and jamming pushes that line up.
-    A packet with even one wrong bit is lost.</p>
-  <ul>
-    <li><b>Modulation</b> sets speed. 64-QAM carries 6 bits per symbol but needs about 16 dB more than BPSK.</li>
-    <li><b>Hamming(7,4)</b> repairs one wrong bit in every seven, for 43% of your speed.</li>
-    <li><b>Repeat ×3</b> sends each symbol three times and averages them: about 5 dB of gain, but you keep only a third of the speed.</li>
-    <li><b>Spreading</b> puts the same data on every channel you power. The receiver adds the copies up, so no single channel can be killed.</li>
-  </ul>
-  <h3>Jamming</h3>
-  <p>Put noise where you think the signal will be.</p>
-  <ul>
-    <li><b>Continuous</b> raises the noise the whole time. Best once it is strong enough to push the signal under the line.</li>
-    <li><b>Pulsed</b> is on a quarter of the time at four times the power. Best when steady noise would fall short.</li>
-    <li><b>Scan</b> works once per turn. It shows where the transmitter's power is right now, but it also warns them.</li>
-  </ul>
+  <p><b>One of you sends data. The other jams it.</b> You both choose in secret, then watch what gets through. You swap sides every two bursts, and the most points after 12 bursts wins.</p>
+  <h3>When you transmit</h3>
+  <ol>
+    <li>Pick a <b>loadout</b>. Fast ones score more, tough ones survive more. The one marked “good here” is a safe start.</li>
+    <li>Spend your tokens on channels. Aim for <b class="good">Strong</b>, and avoid <b class="bad">Too weak</b>.</li>
+    <li>Lock in. Five to eight channels is usually better than one or two.</li>
+  </ol>
+  <h3>When you jam</h3>
+  <ol>
+    <li>Put noise where you think they'll send. Quiet channels, with low violet noise, are the tempting ones.</li>
+    <li><b>Scan</b> once per turn to see where their power is. It warns them, so they might move, or bluff.</li>
+  </ol>
+  <h3><span class="coin">×3</span> The golden channel</h3>
+  <p>One channel each burst is worth triple, and you both know which. If the data gets through, the transmitter scores it. If the jammer is on it and stops it, the jammer <b>steals</b> those points. Swarm is safe from stealing, but earns no gold.</p>
+  <details>
+    <summary>The theory, if you're curious</summary>
+    <ul>
+      <li><b>Sprint</b> is uncoded 16-QAM: 4 bits per symbol, and one wrong bit loses a packet.</li>
+      <li><b>Cruise</b> adds a Hamming(7,4) code, which repairs one wrong bit in every seven.</li>
+      <li><b>Tank</b> is QPSK with every symbol sent three times and averaged.</li>
+      <li><b>Swarm</b> is spreading: the same data goes on every channel, and the receiver adds the copies up.</li>
+      <li><b>Pulsed</b> jamming is on a quarter of the time at four times the power. It works when steady noise would fall short.</li>
+      <li><b>Advanced settings</b> lets you mix your own modulation, coding and spreading.</li>
+    </ul>
+  </details>
   <p>Keyboard: 1–8 adds a token to a channel, Shift + 1–8 removes one.</p>
   <button class="key primary big" id="closeGuide" type="button">Got it</button>
 </dialog>

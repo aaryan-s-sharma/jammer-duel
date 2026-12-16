@@ -160,7 +160,8 @@ const Scene = (() => {
       const x = ax + (rx - 4 - ax) * u, py = y - 40 + 28 * u - Math.sin(u * Math.PI) * (3 + p.lane * 1.3);
       if (!p.ok && x > jx - 2) { for (let i = 0; i < 4; i++) sparks.push({ x, y: py, vx: Math.random() * 3 - 1.5, vy: -Math.random() * 2, life: 9 }); Sound.bad(); return false; }
       if (u >= 1) { Sound.good(p.lane); return false; }
-      px(x, py, 3, 2, TX); px(x - 3, py + 1, 2, 1, "#fff3bf"); return true;
+      if (p.gold) { px(x - 1, py - 1, 5, 4, "#ff9a2e"); px(x, py, 3, 2, "#fff3bf"); if (t % 2) px(x - 5, py + (t % 4), 1, 1, "#ffc36b"); }
+      else { px(x, py, 3, 2, TX); px(x - 3, py + 1, 2, 1, "#fff3bf"); } return true;
     });
     sparks = sparks.filter(s => { s.x += s.vx; s.y += s.vy; s.vy += .35; px(s.x, s.y, 2, 2, JAM); return s.life-- > 0; });
     if (noisy > 0) noisy--;
@@ -179,12 +180,12 @@ const Scene = (() => {
   return {
     link(i) { if (i !== biome) { biome = i; build(); } },
     // Fly a sample of the real packets from this burst, in their real order.
-    burst(report) {
+    burst(report, gold) {
       packets = []; sparks = []; if (still.matches) return;
       noisy = report.jam.tokens.some(Boolean) ? 34 : 0;
       report.channels.forEach((ch, lane) => {
         const n = Math.min(7, ch.strip.length);
-        for (let k = 0; k < n; k++) packets.push({ lane, ok: ch.strip[Math.floor(k * ch.strip.length / n)], t0: t + k * 2 + lane * .3 });
+        for (let k = 0; k < n; k++) packets.push({ lane, gold: lane === gold && report.tx.mode !== "spread", ok: ch.strip[Math.floor(k * ch.strip.length / n)], t0: t + k * 2 + lane * .3 });
       });
     },
   };
