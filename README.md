@@ -4,6 +4,10 @@ A two-player game about digital communications. One player sends data over eight
 channels, the other jams it. You both choose in secret, the server simulates the link bit by
 bit, and then you swap sides. A match is 12 bursts, usually 6 to 10 minutes.
 
+**Play it: https://jammer-duel.onrender.com** (the free server naps, so the first visit can take a minute)
+
+![Packets flying from the tower to the receiver while the jammer shoots some down](docs/burst.png)
+
 ## Run it
 
 Needs Python 3.9 or newer.
@@ -53,7 +57,9 @@ errors are always detected (no CRC bits are charged).
 
 - `engine.py`: the link simulation, the textbook formulas and the debrief
 - `server.py`: rooms, timers, reconnecting and the bot
-- `static/`: the browser interface
+- `static/game.js`: the browser side of the game
+- `static/scene.js`: the pixel-art world, with sprites drawn as text
+- `static/sound.js`: sound effects, synthesised on the fly
 - `tests/test_engine.py`: checks the simulation against textbook error rates
 - `tests/balance.py`: solves the game as a zero-sum matrix to look for an unbeatable strategy (needs `scipy`)
 
