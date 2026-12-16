@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import json
 import os
 import pathlib
@@ -29,7 +30,10 @@ STINTS = 2 * len(e.LINKS)   # every link is played once from each side
 PLAN_FIRST, PLAN_NEXT, REVEAL = 60, 40, 45      # seconds
 SCAN_GRACE = 10             # transmitter always gets this long after a scan
 MAX_ROOMS = 300
-BOT_SLIP = .25               # how often the bot plays on instinct; 0 is toughest
+BOTS = {                    # how often each bot plays on instinct, and whether it scans
+    "easy": {"name": "Easy bot", "slip": 1, "scan": 0},
+    "hard": {"name": "Hard bot", "slip": .2, "scan": .6},
+}
 
 rooms = {}
 
@@ -45,7 +49,7 @@ app = FastAPI(lifespan=lifespan)
 
 
 class Player:
-    def __init__(self, name, bot=False):
+    def __init__(self, name, bot=None):
         name = name if isinstance(name, str) else ""
         self.name = " ".join(name.split())[:16] or "Player"
         self.token = secrets.token_urlsafe(16)
@@ -70,7 +74,12 @@ class Room:
 
     def reset(self):
         self.first = int(self.rng.integers(2))
-        self.envs = [e.make_env(link, self.rng) for link in e.LINKS]
+        # Both players meet the same noise and the same golden channels on a link.
+        self.envs = []
+        for link in e.LINKS:
+            env = e.make_env(link, self.rng)
+            self.envs.append([dataclasses.replace(env, gold=e.pick_gold(env, self.rng))
+                              for _ in range(BURSTS)])
         self.stint = self.burst = 0
         self.scores = [0, 0]
         self.history = []
@@ -80,7 +89,7 @@ class Room:
         self.ready = [False, False]
         self.scan_left = True
         self.scan = None
-        self.mixes = {}             # bot strategy per link
+        self.mixes = {}             # bot strategy per (link, burst)
         self.deadline = 0.0
 
     # ---- who is who
@@ -91,7 +100,7 @@ class Room:
 
     @property
     def env(self):
-        return self.envs[self.link_index]
+        return self.envs[self.link_index][min(self.burst, BURSTS - 1)]
 
     @property
     def tx(self):
@@ -112,7 +121,7 @@ class Room:
             "t": "state", "code": self.code, "phase": self.phase, "you": i,
             "names": [p.name for p in self.players],
             "online": [p.online for p in self.players],
-            "bots": [p.bot for p in self.players],
+            "bots": [bool(p.bot) for p in self.players],
             "scores": self.scores, "history": self.history,
             "links": [l.name for l in e.LINKS],
             "bursts": BURSTS, "stints": STINTS,
@@ -122,7 +131,9 @@ class Room:
                 "id": f"{self.stint}.{self.burst}", "stint": self.stint, "burst": self.burst,
                 "linkIndex": self.link_index,
                 "link": {"name": link.name, "blurb": link.blurb, "txDb": link.tx_db,
-                         "jamDb": link.jam_db, "par": link.par, "cap": e.CAP},
+                         "jamDb": link.jam_db, "par": link.par, "cap": e.CAP,
+                         "start": link.start},
+                "gold": self.env.gold, "goldWorth": e.GOLD, "stealCap": e.STEAL_CAP,
                 "noise": list(self.env.noise), "tx": self.tx,
                 "budget": e.TX_TOKENS if i == self.tx else link.jam_tokens,
                 "draft": self.drafts[i].public(),
@@ -166,7 +177,7 @@ class Room:
 
     async def run(self):
         self.reset()
-        if any(p.bot for p in self.players):
+        if any(p.bot and BOTS[p.bot]["slip"] < 1 for p in self.players):
             self.study = asyncio.create_task(self.bot_study())
         for self.stint in range(STINTS):
             self.scan_left = True
@@ -178,10 +189,12 @@ class Room:
         await self.push()
 
     async def play_burst(self):
-        self.locked, self.ready = [False, False], [p.bot for p in self.players]
+        self.locked, self.ready = [False, False], [bool(p.bot) for p in self.players]
         self.scan, self.report = None, None
         if self.drafts[0] is None:
-            self.drafts = [self.parse(0, {}), self.parse(1, {})]
+            mod, code, mode = e.LOADOUTS[self.env.link.start]
+            start = {"mod": mod, "code": code, "mode": mode}
+            self.drafts = [self.parse(i, start if i == self.tx else {}) for i in (0, 1)]
         self.phase = "plan"
         self.deadline = time.monotonic() + (PLAN_NEXT if self.burst else PLAN_FIRST)
         bots = [asyncio.create_task(self.bot_turn(i))
@@ -193,12 +206,13 @@ class Room:
 
         tx, jam = self.drafts[self.tx], self.drafts[self.jam]
         result = e.simulate(tx, jam, self.env, self.rng)
-        result.update(tx=tx.public(), jam=jam.public(),
-                      notes=e.debrief(tx, jam, self.env, result, self.rng))
+        notes, theory = e.debrief(tx, jam, self.env, result, self.rng)
+        result.update(tx=tx.public(), jam=jam.public(), notes=notes, theory=theory)
         self.report = result
         self.scores[self.tx] += result["points"]
+        self.scores[self.jam] += result["stolen"]
         self.history.append({"stint": self.stint, "burst": self.burst, "tx": self.tx,
-                             "points": result["points"]})
+                             "points": result["points"], "stolen": result["stolen"]})
         self.phase = "reveal"
         self.deadline = time.monotonic() + REVEAL
         await self.push()
@@ -221,7 +235,7 @@ class Room:
                         self.drafts[i] = self.bot_tx()
         else:
             hint = None
-            if self.scan_left and rng.random() < .6:
+            if self.scan_left and rng.random() < self.level["scan"]:
                 await asyncio.sleep(rng.uniform(10, 16))
                 await self.do_scan()
                 hint = self.scan
@@ -232,28 +246,38 @@ class Room:
         self.changed.set()
         await self.push()
 
+    @property
+    def level(self):
+        return next(BOTS[p.bot] for p in self.players if p.bot)
+
     async def bot_study(self):
-        """Work out a hard-to-predict strategy for each link, off the event loop."""
-        for k, env in enumerate(self.envs):
-            if k not in self.mixes:
+        """Work out a hard-to-predict strategy for each burst, off the event loop."""
+        for k, envs in enumerate(self.envs):
+            for n, env in enumerate(envs):
                 seed = int(self.rng.integers(2**31))
-                self.mixes[k] = await asyncio.to_thread(e.solve_mix, env, seed)
+                self.mixes[k, n] = await asyncio.to_thread(e.solve_mix, env, seed)
+
+    @property
+    def mix(self):
+        return self.mixes.get((self.link_index, self.burst))
 
     def bot_tx(self):
-        mix = self.mixes.get(self.link_index)
-        if mix is None or self.rng.random() < BOT_SLIP:
-            return e.random_tx(self.env, self.rng)
-        return mix[0][self.rng.choice(len(mix[0]), p=mix[1])]
+        if self.mix is None or self.rng.random() < self.level["slip"]:
+            how = list(e.LOADOUTS.values())[self.rng.integers(len(e.LOADOUTS))]
+            return e.TxConfig(e.random_tx(self.env, self.rng).tokens, *how)
+        txs, odds, _, _ = self.mix
+        return txs[self.rng.choice(len(txs), p=odds)]
 
     def bot_jam(self, scan):
-        mix = self.mixes.get(self.link_index)
-        if scan and mix:            # jam what it saw, whatever the settings turn out to be
+        if scan and self.mix:       # jam what it saw, whatever the settings turn out to be
+            txs, odds, jams, _ = self.mix
             guesses = [e.TxConfig(tuple(scan), t.mod, t.code, t.mode) for t in
-                       (mix[0][self.rng.choice(len(mix[0]), p=mix[1])] for _ in range(6))]
-            return min(mix[2], key=lambda j: sum(e.expected_points(t, j, self.env) for t in guesses))
-        if mix is None or self.rng.random() < BOT_SLIP:
+                       (txs[self.rng.choice(len(txs), p=odds)] for _ in range(6))]
+            return min(jams, key=lambda j: sum(e.expected_net(t, j, self.env) for t in guesses))
+        if self.mix is None or self.rng.random() < self.level["slip"]:
             return e.random_jam(self.env, self.rng)
-        return mix[2][self.rng.choice(len(mix[2]), p=mix[3])]
+        _, _, jams, odds = self.mix
+        return jams[self.rng.choice(len(jams), p=odds)]
 
     # ---- player actions
 
@@ -320,7 +344,8 @@ async def enter(ws, m):
             return None, None, "The server is full. Try again in a few minutes."
         room.players.append(Player(m.get("name")))
         if t == "solo":
-            room.players.append(Player("Bot", bot=True))
+            level = m.get("level") if m.get("level") in ("easy", "hard") else "easy"
+            room.players.append(Player(BOTS[level]["name"], bot=level))
         i = 0
     elif t == "resume":
         room = rooms.get(code)

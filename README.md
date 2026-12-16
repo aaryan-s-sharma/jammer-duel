@@ -4,6 +4,12 @@ A two-player game about digital communications. One player sends data over eight
 channels, the other jams it. You both choose in secret, the server simulates the link bit by
 bit, and then you swap sides. A match is 12 bursts, usually 6 to 10 minutes.
 
+Each burst has one **golden channel**, and both players know which. Data that gets through it is worth
+triple. If the jammer stops it, the jammer steals the points instead.
+
+You don't need to know the theory: pick one of four loadouts and follow the Strong, Risky and Too weak
+labels. Advanced settings open up the full modulation, coding and spreading choices.
+
 **Play it: https://jammer-duel.onrender.com** (the free server naps, so the first visit can take a minute)
 
 ![Packets flying from the tower to the receiver while the jammer shoots some down](docs/burst.png)
@@ -17,7 +23,7 @@ Needs Python 3.9 or newer.
 
 On a Mac, use `python3 -m pip` and `python3` instead.
 
-Open http://localhost:8000. Choose **Play the bot** to learn, or **Create a room** to play a friend.
+Open http://localhost:8000. Choose **Easy bot** to learn, or **Create a room** to play a friend.
 
 **Same Wi-Fi:** send your friend the invite link shown in the room. If it doesn't load for them,
 allow Python through your firewall (Windows asks the first time you run the server). Many college
@@ -49,6 +55,7 @@ end when the server restarts.
 | Channel | Gaussian noise, with a different noise floor per channel |
 | Jamming | Gaussian noise, continuous or pulsed (25% duty at 4x power) |
 | Scoring | 84-bit packets. One wrong bit after decoding loses the packet |
+| Golden channel | Counts three times, for whoever wins it. Not in play when spreading |
 
 Simplifications: perfect synchronisation, no fading, no leakage between channels, and packet
 errors are always detected (no CRC bits are charged).

@@ -21,12 +21,22 @@ SYMBOLS = 672           # symbols sent on each channel per burst
 SLOT = 7                # symbols per jamming time slot
 PACKET = 84             # coded bits per packet; one wrong bit loses the packet
 
+GOLD = 3                # the golden channel is worth this much, to whoever wins it
+STEAL_CAP = 100         # most points a jammer can steal in one burst
 CAP = 250               # most points one burst can score, so no single gamble decides a match
 
 MODS = {"BPSK": 1, "QPSK": 2, "16QAM": 4, "64QAM": 6}
 CODES = {"none": 84, "hamming": 48, "rep3": 28}   # data bits per packet
 MODES = ("multiplex", "spread")
 JAM_MODES = ("continuous", "pulsed")
+
+# Ready-made settings, so nobody needs to know the theory to play.
+LOADOUTS = {
+    "Sprint": ("16QAM", "none", "multiplex"),
+    "Cruise": ("16QAM", "hamming", "multiplex"),
+    "Tank": ("QPSK", "rep3", "multiplex"),
+    "Swarm": ("QPSK", "hamming", "spread"),
+}
 
 
 @dataclass(frozen=True)
@@ -38,12 +48,13 @@ class Link:
     jam_db: float       # received noise power of one jamming token
     jam_tokens: int
     par: int            # bits delivered when both sides play well = 100 points
+    start: str = "Cruise"   # the loadout a new player is given here
 
 
 LINKS = [
-    Link("Open field", "Strong signal, weak jammer. Go fast, but not greedy.", 19, 10, 8, 6850),
-    Link("Long haul", "The signal fades with distance. Every decibel counts.", 13, 14, 8, 1475),
-    Link("Jammer next door", "The jammer is parked outside. Just get something through.", 12, 16, 10, 630),
+    Link("Open field", "Strong signal, weak jammer. Go fast, but not greedy.", 19, 10, 8, 7350, "Cruise"),
+    Link("Long haul", "The signal fades with distance. Every decibel counts.", 13, 14, 8, 1545, "Tank"),
+    Link("Jammer next door", "The jammer is parked outside. Just get something through.", 12, 16, 10, 665, "Swarm"),
 ]
 
 
@@ -51,6 +62,7 @@ LINKS = [
 class Env:
     link: Link
     noise: tuple        # noise floor per channel, dB
+    gold: int = -1      # the channel worth triple this burst (-1: none)
 
 
 @dataclass(frozen=True)
@@ -113,6 +125,11 @@ def make_env(link, rng):
     levels += rng.uniform(-1, 1, CHANNELS)
     rng.shuffle(levels)
     return Env(link, tuple(round(float(v), 1) for v in levels))
+
+
+def pick_gold(env, rng):
+    """Any channel but the two noisiest, so the bait is always worth a thought."""
+    return int(rng.choice(np.argsort(env.noise)[:6]))
 
 
 def lin(db):
@@ -197,6 +214,11 @@ def _streams(tx):
     return [active] if tx.mode == "spread" else [[c] for c in active]
 
 
+def _on_gold(tx, chans, env):
+    """Gold is only in play when that channel carries its own data, so never when spreading."""
+    return tx.mode == "multiplex" and chans == [env.gold]
+
+
 def _powers(tx, jam, env):
     p = np.array(tx.tokens) * lin(env.link.tx_db)
     n = lin(env.noise)
@@ -222,7 +244,7 @@ def simulate(tx, jam, env, rng):
 
     channels = [{"sinr": None, "snr": None, "ok": 0, "packets": 0, "strip": [],
                  "ber": None, "points": []} for _ in range(CHANNELS)]
-    stream_reports, total = [], 0
+    stream_reports, total, gold_ok, gold_lost = [], 0, 0, 0
 
     for chans in _streams(tx):
         data = rng.integers(0, 2, packets * data_per_packet)
@@ -256,6 +278,9 @@ def simulate(tx, jam, env, rng):
         raw_ber = float(np.mean(rx != coded))
         bits = int(good.sum()) * data_per_packet
         total += bits
+        if _on_gold(tx, chans, env):
+            gold_ok = bits
+            gold_lost = packets * data_per_packet - bits if jam.tokens[env.gold] else 0
         sinr = sum(p[c] / nbar[c] for c in chans)
         stream_reports.append({
             "channels": chans, "sinr": round(to_db(sinr), 1), "ber": raw_ber,
@@ -275,7 +300,9 @@ def simulate(tx, jam, env, rng):
     active = [c for c in range(CHANNELS) if tx.tokens[c] > 0]
     shannon = SYMBOLS * sum(math.log2(1 + p[c] / nbar[c]) for c in active)
     sent = len(stream_reports) * packets * data_per_packet
-    return {"bits": total, "sent": sent, "points": round(points(total, env)), "shannon": int(shannon),
+    pts, stolen = (round(v) for v in score(total, gold_ok, gold_lost, env))
+    return {"bits": total, "sent": sent, "points": pts, "stolen": stolen,
+            "goldBonus": pts - round(score(total, 0, 0, env)[0]), "shannon": int(shannon),
             "streams": stream_reports, "channels": channels}
 
 
@@ -298,8 +325,8 @@ def ber(b, snr):
     return (7 * _q(a) + 6 * _q(3 * a) - _q(5 * a) + _q(9 * a) - _q(13 * a)) / 12
 
 
-def expected_bits(tx, jam, env):
-    """Average delivered bits from theory - no random numbers.
+def expected_streams(tx, jam, env):
+    """Average bits (delivered, sent) of each data stream, from theory - no random numbers.
 
     Used by the bot, the debrief and the balance check; tests compare it
     against simulate().
@@ -310,7 +337,7 @@ def expected_bits(tx, jam, env):
     packets = SYMBOLS * b // PACKET
     states = ([(1 - PULSE_DUTY, 0.0), (PULSE_DUTY, 1 / PULSE_DUTY)]
               if jam.mode == "pulsed" else [(1.0, 1.0)])
-    total = 0.0
+    out = []
     for chans in _streams(tx):
         c = np.array(chans)
         num = (p[c] / nbar[c]).sum() ** 2
@@ -328,16 +355,30 @@ def expected_bits(tx, jam, env):
                 ok = ((1 - e) ** 7 + 7 * e * (1 - e) ** 6) ** (PACKET // 7)
             else:
                 ok = (1 - e) ** data
-        total += packets * data * ok
-    return total
+        out.append((chans, packets * data * ok, packets * data))
+    return out
 
 
-def points(bits, env):
-    return min(CAP, 100 * bits / env.link.par)
+def expected_bits(tx, jam, env):
+    return sum(got for _, got, _ in expected_streams(tx, jam, env))
 
 
-def expected_points(tx, jam, env):
-    return points(expected_bits(tx, jam, env), env)
+def score(bits, gold_ok, gold_lost, env):
+    """(transmitter's points, points the jammer steals). `bits` includes gold_ok."""
+    per = 100 / env.link.par
+    return (min(CAP, per * (bits + (GOLD - 1) * gold_ok)),
+            min(STEAL_CAP, per * GOLD * gold_lost))
+
+
+def expected_net(tx, jam, env):
+    """How far ahead this burst puts the transmitter, on average."""
+    bits = ok = lost = 0.0
+    for chans, got, sent in expected_streams(tx, jam, env):
+        bits += got
+        if _on_gold(tx, chans, env):
+            ok, lost = got, sent - got if jam.tokens[env.gold] else 0.0
+    pts, stolen = score(bits, ok, lost, env)
+    return pts - stolen
 
 
 # ----------------------------------------------------------- strategy sampling
@@ -349,30 +390,40 @@ def spread_tokens(chans, budget):
     return tuple(t)
 
 
-def random_tx(env, rng):
-    """A plausible transmitter: k channels, biased towards quiet ones."""
-    k = int(rng.choice([1, 2, 3, 4, 5, 6, 8]))
+def _sample_tokens(env, rng, counts, budget):
+    """k channels, biased towards quiet ones. Half the time, lean on the gold."""
+    k = int(rng.choice(counts))
     score = np.array(env.noise) + rng.normal(0, rng.choice([1, 5, 12]), CHANNELS)
+    extra = 0
+    if env.gold >= 0 and rng.random() < .5:
+        score[env.gold] = -99
+        extra = int(rng.integers(0, 5))
     chans = [int(c) for c in np.argsort(score)[:k]]
-    mode = "spread" if k > 1 and rng.random() < .3 else "multiplex"
-    return TxConfig(spread_tokens(chans, TX_TOKENS), str(rng.choice(list(MODS))),
-                    str(rng.choice(list(CODES))), mode)
+    t = list(spread_tokens(chans, budget - extra))
+    if extra:
+        t[env.gold] += extra
+    return tuple(t)
+
+
+def random_tx(env, rng):
+    """A plausible transmitter."""
+    tokens = _sample_tokens(env, rng, [1, 2, 3, 4, 5, 6, 8], TX_TOKENS)
+    mode = "spread" if sum(t > 0 for t in tokens) > 1 and rng.random() < .3 else "multiplex"
+    return TxConfig(tokens, str(rng.choice(list(MODS))), str(rng.choice(list(CODES))), mode)
 
 
 def random_jam(env, rng):
-    k = int(rng.choice([1, 2, 3, 4, 6, 8]))
-    score = np.array(env.noise) + rng.normal(0, rng.choice([1, 5, 12]), CHANNELS)
-    chans = [int(c) for c in np.argsort(score)[:k]]
-    return JamConfig(spread_tokens(chans, env.link.jam_tokens), str(rng.choice(JAM_MODES)))
+    return JamConfig(_sample_tokens(env, rng, [1, 2, 3, 4, 6, 8], env.link.jam_tokens),
+                     str(rng.choice(JAM_MODES)))
 
 
-def solve_mix(env, seed, n_tx=260, n_jam=90, rounds=3000):
+def solve_mix(env, seed, n_tx=200, n_jam=80, rounds=3000):
     """Near-optimal random strategies for both sides, by fictitious play:
     each side keeps answering the other's average so far, and the averages settle."""
     rng = np.random.default_rng(seed)
     txs = list({random_tx(env, rng) for _ in range(n_tx)})
     jams = list({random_jam(env, rng) for _ in range(n_jam)})
-    M = np.array([[expected_points(t, j, env) for j in jams] for t in txs])
+    M = np.array([[expected_net(t, j, env) for j in jams] for t in txs])
     tx_count, jam_count = np.zeros(len(txs)), np.zeros(len(jams))
     gain, loss = np.zeros(len(txs)), np.zeros(len(jams))
     for _ in range(rounds):
@@ -384,19 +435,16 @@ def solve_mix(env, seed, n_tx=260, n_jam=90, rounds=3000):
     return txs, tx_count / rounds, jams, jam_count / rounds
 
 
-def best_reply(jam, env, rng, tries=250):
-    """Strong (not provably optimal) transmitter answer to a known jammer."""
-    best, score = None, -1.0
+def best_reply(jam, env, rng, tries=25):
+    """The best loadout and channels against jamming you already know."""
     quiet = lin(env.noise) + np.array(jam.tokens) * lin(env.link.jam_db)
     order = [int(c) for c in np.argsort(quiet)]
-    pool = [TxConfig(spread_tokens(order[:k], TX_TOKENS), m, c, mode)
-            for k in range(1, 9) for m in MODS for c in CODES for mode in MODES]
-    pool += [random_tx(env, rng) for _ in range(tries)]
-    for tx in pool:
-        v = expected_points(tx, jam, env)
-        if v > score:
-            best, score = tx, v
-    return best, score      # score in points
+    places = [spread_tokens(order[:k], TX_TOKENS) for k in range(1, 9)]
+    places += [random_tx(env, rng).tokens for _ in range(tries)]
+    pool = [TxConfig(p, *how) for p in places for how in LOADOUTS.values()]
+    values = [expected_net(tx, jam, env) for tx in pool]
+    i = int(np.argmax(values))
+    return pool[i], values[i]
 
 
 # ------------------------------------------------------------------- debrief
@@ -425,17 +473,21 @@ CODE_NAMES = {"none": "no coding", "hamming": "Hamming(7,4)", "rep3": "repeat ×
 MOD_NAMES = {"BPSK": "BPSK", "QPSK": "QPSK", "16QAM": "16-QAM", "64QAM": "64-QAM"}
 
 
+def loadout_name(tx):
+    return next((n for n, how in LOADOUTS.items() if how == (tx.mod, tx.code, tx.mode)), None)
+
+
 def describe(tx):
-    k = sum(t > 0 for t in tx.tokens)
-    how = "spread over" if tx.mode == "spread" else "on"
-    return f"{MOD_NAMES[tx.mod]}, {CODE_NAMES[tx.code]}, {how} {k} channel{'s' * (k != 1)}"
+    chans = [str(c + 1) for c in range(CHANNELS) if tx.tokens[c]]
+    where = f"channel{'s' * (len(chans) > 1)} {', '.join(chans)}" if len(chans) < 8 else "all 8 channels"
+    return f"{loadout_name(tx) or MOD_NAMES[tx.mod]} on {where}"
 
 
 def debrief(tx, jam, env, report, rng):
-    """Two or three sentences on why the burst went the way it did."""
+    """Why the burst went the way it did: (plain notes, the theory behind them)."""
     if not report["streams"]:
-        return ["The transmitter put no power on any channel, so nothing was sent."]
-    notes = []
+        return ["No power on any channel, so nothing was sent."], []
+    notes, theory = [], []
     sent, got = report["sent"], report["bits"]
     quiet = expected_bits(tx, JamConfig((0,) * CHANNELS), env)
     need = NEED[tx.mod][tx.code]
@@ -444,39 +496,34 @@ def debrief(tx, jam, env, report, rng):
     active = [c for c in range(CHANNELS) if tx.tokens[c]]
     wasted = sum(jam.tokens[c] for c in range(CHANNELS) if not tx.tokens[c])
     used = sum(jam.tokens)
+    name = loadout_name(tx) or "this custom setup"
     what = f"{MOD_NAMES[tx.mod]} with {CODE_NAMES[tx.code]}"
 
     if quiet < .5 * sent:
-        notes.append(f"Too greedy: {what} needs about {need:.0f} dB, and most channels "
-                     "were below that before any jamming.")
+        notes.append(f"Too greedy. Most channels were too weak for {name}, even before any jamming.")
     elif used and wasted >= .6 * used:
-        notes.append(f"The jammer guessed wrong: {wasted} of its {used} tokens landed on empty channels."
-                     + (" The transmitter just didn't send fast enough to cash in."
-                        if ratio > .8 and report["points"] < 100 else ""))
+        notes.append(f"The jammer guessed wrong. {wasted} of its {used} tokens hit empty channels.")
     elif ratio < .5 and jam.mode == "pulsed" and tx.code == "none":
-        notes.append("Short pulses touched almost every packet, and without coding one wrong bit "
-                     "loses the whole packet.")
+        notes.append("Pulsed jamming nicked almost every packet, and without protection one nick kills a packet.")
     elif ratio < .5:
-        notes.append(f"{what} needs about {need:.0f} dB. Jamming pushed the typical stream down to "
-                     f"{np.median(sinrs):.0f} dB.")
+        notes.append("The jammer found the signal and drowned most of it.")
     elif min(sinrs) > need + 5:
-        notes.append(f"Safe, but slow: even the weakest stream had {min(sinrs) - need:.0f} dB to spare. "
-                     "A faster modulation would have fitted.")
+        notes.append("Safe, but slow. There was enough spare signal for a faster loadout.")
     elif tx.mode == "spread":
-        notes.append(f"Spreading paid off: the receiver added up {len(active)} weak copies to reach "
-                     f"{sinrs[0]:.0f} dB.")
+        notes.append(f"Every channel carried the same data, so the {len(active)} weak copies added up to one good one.")
     elif jam.mode == "pulsed" and tx.code != "none":
-        notes.append("Interleaving scattered the pulse damage, so the code could repair most of it.")
+        notes.append("The protection repaired most of the damage from the pulses.")
     else:
-        notes.append(f"{what} needs about {need:.0f} dB, and enough streams stayed above it.")
+        notes.append("Enough channels stayed above the noise to get the data home.")
 
     tx2, best = best_reply(jam, env, rng)
-    if best > 1.15 * max(expected_points(tx, jam, env), 1):
-        notes.append(f"Strong answer to this jamming: {describe(tx2)}. "
-                     f"Averages {round(best)} points.")
+    if best > expected_net(tx, jam, env) + 15:
+        notes.append(f"What would have worked: {describe(tx2)}, for about {round(best)} points.")
     else:
         notes.append("That was close to the best possible answer to this jamming.")
+
+    theory.append(f"{what} needs about {need:.0f} dB. The typical stream ended up at {np.median(sinrs):.0f} dB.")
     if report["shannon"]:
-        notes.append(f"Shannon limit for this power split: {report['shannon']:,} bits. "
-                     f"Delivered: {got:,} ({100 * got / report['shannon']:.0f}%).")
-    return notes
+        theory.append(f"Shannon limit for this power split: {report['shannon']:,} bits. "
+                      f"Delivered: {got:,} of {sent:,} sent ({100 * got / report['shannon']:.0f}% of the limit).")
+    return notes, theory
