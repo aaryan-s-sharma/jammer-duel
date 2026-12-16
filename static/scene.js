@@ -157,7 +157,7 @@ const Scene = (() => {
     // Packets in flight: an arc from the tower tip to the dish. Jammed ones die over the truck.
     packets = packets.filter(p => {
       const u = (t - p.t0) / 13; if (u < 0) return true;
-      const x = ax + (rx - 4 - ax) * u, py = y - 40 + 28 * u - Math.sin(u * Math.PI) * (8 + p.lane * 2.2);
+      const x = ax + (rx - 4 - ax) * u, py = y - 40 + 28 * u - Math.sin(u * Math.PI) * (3 + p.lane * 1.3);
       if (!p.ok && x > jx - 2) { for (let i = 0; i < 4; i++) sparks.push({ x, y: py, vx: Math.random() * 3 - 1.5, vy: -Math.random() * 2, life: 9 }); Sound.bad(); return false; }
       if (u >= 1) { Sound.good(p.lane); return false; }
       px(x, py, 3, 2, TX); px(x - 3, py + 1, 2, 1, "#fff3bf"); return true;

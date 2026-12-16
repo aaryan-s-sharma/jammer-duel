@@ -1,13 +1,15 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const C = { grid: "#1d4a60", trace: "#b7d3de", tx: "#ffd23f", jam: "#ff5c96", text: "#8fb0be" };
+const C = { grid: "#2c2350", trace: "#9a8fd6", tx: "#ffd23f", jam: "#ff5c96", text: "#b3a9da" };
+const RANKS = [[0, "Dead air"], [1, "Mostly static"], [50, "Weak signal"], [95, "Solid copy"], [140, "Loud and clear"], [200, "Full bars!"]];
+const rankOf = p => RANKS.filter(([min]) => p >= min).pop()[1];
 const BITS = { BPSK: 1, QPSK: 2, "16QAM": 4, "64QAM": 6 };
 const DATA = { none: 84, hamming: 48, rep3: 28 };
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const lin = d => 10 ** (d / 10), db = x => 10 * Math.log10(x);
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
-let ws, S = null, need = null, cfg = null, loaded = null, endsAt = 0, revealAt = 0, retry = 0, first = null;
+let ws, S = null, need = null, cfg = null, loaded = null, endsAt = 0, fuseMs = 1, revealAt = 0, celebrated = false, shownF = 1, retry = 0, first = null;
 const store = {
   get() { try { return JSON.parse(sessionStorage.getItem("seat")); } catch { return null; } },
   set(v) { try { v ? sessionStorage.setItem("seat", JSON.stringify(v)) : sessionStorage.removeItem("seat"); } catch {} },
@@ -38,7 +40,7 @@ function receive(m) {
   else if (m.t === "error") {
     const gone = m.text === "gone";
     store.set(null); const old = ws; ws = null; old.onclose = null; old.close();
-    S = null; show("home");
+    S = null; Scene.link(0); show("home");
     $("homeError").textContent = gone ? "That room has closed. Create a new one to play." : m.text;
   } else if (m.t === "state") { S = m; endsAt = performance.now() + (m.left || 0) * 1000; render(); }
 }
@@ -50,11 +52,12 @@ const amTx = () => S.tx === S.you;
 function render() {
   if (S.phase === "lobby") { show("lobby"); lobby(); return; }
   if (S.phase === "over") { show("over"); over(); return; }
-  show("game");
+  show("game"); celebrated = false; Scene.link(S.linkIndex);
   document.documentElement.style.setProperty("--me", amTx() ? "var(--tx)" : "var(--jam)");
   const fresh = loaded !== S.id + S.phase + S.tx;
-  if (fresh && S.phase === "plan") { cfg = S.draft; buildOptions(); buildCols(); }
-  if (fresh && S.phase === "reveal") { revealAt = performance.now(); buildReveal(); }
+  if (fresh && S.phase === "plan") { cfg = S.draft; fuseMs = Math.max(1, S.left * 1000); if (S.burst === 0) Sound.start(); buildOptions(); buildCols(); }
+  if (fresh && S.phase === "reveal") { revealAt = performance.now(); shownF = 0; buildReveal(); }
+  if (fresh) scrollTo(0, 0);
   loaded = S.id + S.phase + S.tx;
   header();
   $("planPanel").hidden = S.phase !== "plan"; $("revealPanel").hidden = S.phase !== "reveal";
@@ -65,12 +68,15 @@ function header() {
   for (const i of [0, 1]) {
     const who = i === 0 ? S.you : 1 - S.you, el = $("s" + i), tx = who === S.tx;
     el.children[0].textContent = S.names[who] + (who === S.you ? " (you)" : "") + (S.online[who] ? "" : " (offline)");
-    el.children[1].textContent = S.scores[who];
+    el.children[1].dataset.who = who; showScore(el.children[1], S.phase === "reveal" ? shownF : 1);
     el.children[2].textContent = tx ? "Transmitting" : "Jamming"; el.children[2].className = "rl " + (tx ? "tx" : "jam");
   }
   $("linkName").textContent = S.link.name;
   $("progress").textContent = `Link ${S.linkIndex + 1} of 3, ${S.stint % 2 ? "second" : "first"} half, burst ${S.burst + 1} of ${S.bursts}`;
 }
+
+// Hold back the newest points until the burst has finished playing out.
+function showScore(el, f) { const who = +el.dataset.who; el.textContent = S.scores[who] - (f < 1 && who === S.tx ? S.report.points : 0); }
 
 let lan = null;
 async function lobby() {
@@ -86,9 +92,9 @@ async function lobby() {
 
 /* ---------- planning ---------- */
 const TX_OPTS = [
-  ["mod", "Modulation", "two", [["BPSK", "BPSK"], ["QPSK", "QPSK"], ["16QAM", "16-QAM"], ["64QAM", "64-QAM"]]],
-  ["code", "Protection", "", [["none", "None"], ["hamming", "Hamming(7,4)"], ["rep3", "Repeat ×3"]]],
-  ["mode", "Use of channels", "", [["multiplex", "Split", "different data on each"], ["spread", "Spread", "same data on all"]]],
+  ["mod", "Modulation, and the signal it needs", "four", [["BPSK", "BPSK"], ["QPSK", "QPSK"], ["16QAM", "16-QAM"], ["64QAM", "64-QAM"]]],
+  ["code", "Protection", "three", [["none", "None"], ["hamming", "Hamming"], ["rep3", "Repeat ×3"]]],
+  ["mode", "Use of channels", "two", [["multiplex", "Split", "different data on each"], ["spread", "Spread", "same data on all"]]],
 ];
 const JAM_OPTS = [["mode", "Jamming style", "", [["continuous", "Continuous", "on all the time"], ["pulsed", "Pulsed", "¼ of the time, 4× power"]]]];
 
@@ -96,7 +102,7 @@ function buildOptions() {
   $("options").innerHTML = (amTx() ? TX_OPTS : JAM_OPTS).map(([k, title, cls, opts]) =>
     `<fieldset><legend>${title}</legend><div class="opts ${cls}">${opts.map(([v, l, s]) =>
       `<label class="opt"><input type="radio" name="${k}" value="${v}" ${cfg[k] === v ? "checked" : ""}><span>${l}<small data-k="${k}" data-v="${v}">${s || ""}</small></span></label>`).join("")}</div></fieldset>`).join("");
-  $("options").onchange = e => { cfg[e.target.name] = e.target.value; changed(); };
+  $("options").onchange = e => { cfg[e.target.name] = e.target.value; Sound.pick(); changed(); };
 }
 function buildCols() {
   $("cols").innerHTML = S.noise.map((_, c) => `<div class="col" data-c="${c}">
@@ -109,7 +115,7 @@ const spent = () => cfg.tokens.reduce((a, b) => a + b, 0);
 function addToken(c, d) {
   if (!S || S.phase !== "plan" || S.locked[S.you]) return;
   if (d > 0 && spent() >= S.budget || d < 0 && !cfg.tokens[c]) return;
-  cfg.tokens[c] += d; changed();
+  cfg.tokens[c] += d; d > 0 ? Sound.add(cfg.tokens[c]) : Sound.remove(); changed();
 }
 function changed() { act("draft", { cfg }); updatePlan(); }
 
@@ -136,6 +142,7 @@ function updatePlan() {
   const mine = S.locked[S.you], tx = amTx(), left = S.budget - spent(), foe = S.names[1 - S.you];
   $("brief").textContent = tx ? `${S.link.blurb} You have ${plural(left, "power token")} left.`
     : `Guess where the signal will be. You have ${plural(left, "jamming token")} left.`;
+  if (S.scanned && $("alert").hidden) Sound.scan();
   $("alert").hidden = !S.scanned; $("alert").textContent = `${foe} just scanned you and saw where your power was. Move it, or bluff.`;
   for (const el of $("cols").children) {
     const c = +el.dataset.c, t = cfg.tokens[c]; el.classList.toggle("on", t > 0);
@@ -148,17 +155,17 @@ function updatePlan() {
   }
   for (const r of $("options").querySelectorAll("input")) r.disabled = mine;
   if (tx) for (const s of $("options").querySelectorAll("small")) {
-    if (s.dataset.k === "mod") s.textContent = `needs ${need[s.dataset.v][cfg.code].toFixed(0)} dB`;
+    if (s.dataset.k === "mod") s.textContent = `${need[s.dataset.v][cfg.code].toFixed(0)} dB`;
     if (s.dataset.k === "code") s.textContent = { none: "full speed", hamming: "57% speed", rep3: "33% speed" }[s.dataset.v];
   }
   $("estimate").textContent = tx ? estimate() : S.scan ? "Scan done. The yellow outline shows where the power was at that moment." :
-    "Pulses wreck uncoded packets. Steady noise is better against coded ones.";
+    "Pulse when steady noise would fall short. Stay steady once it is strong enough to drown them.";
   $("scanBtn").hidden = tx; $("scanBtn").disabled = !S.scanLeft || mine;
   $("scanBtn").textContent = S.scanLeft ? "Scan the transmitter" : "Scan used this turn";
   $("lockBtn").textContent = mine ? "Unlock and change" : "Lock in";
   $("foe").textContent = S.locked[1 - S.you] ? `${foe} is locked in` : `${foe} is choosing`;
-  $("legend").textContent = tx ? "Yellow: your signal. Dashed: the level it must clear to be decoded. Pale trace: background noise."
-    : "Pink: your jamming. Pale trace: background noise. Quiet channels are the tempting ones.";
+  $("legend").textContent = tx ? "Yellow: your signal. Dashed: the level it must clear to be decoded. Violet blocks: background noise."
+    : "Pink: your jamming. Violet blocks: background noise. Quiet channels are the tempting ones.";
 }
 
 /* ---------- reveal ---------- */
@@ -182,21 +189,22 @@ function buildReveal() {
   $("brief").textContent = `${R.bits.toLocaleString()} of ${R.sent.toLocaleString()} bits got through.`;
   $("pointsFor").textContent = `for ${S.names[S.tx]}. An even burst is 100, the most is ${S.link.cap}.`;
   $("legend").textContent = R.tx.mode === "spread" ? "Each square is what one channel received. Pink crosses are wrong symbols. All copies are combined, so the packet count is shared."
-    : "Each square is the constellation received on that channel. Pink crosses are wrong symbols. Solid bars are packets that survived.";
-  paintReveal(0);
+    : "Each square is the constellation received on that channel. Pink crosses are wrong symbols. Yellow blocks are packets that survived.";
+  paintReveal(0); Scene.burst(R);
 }
 function paintReveal(f) {
   const R = S.report;
-  $("points").textContent = Math.round(R.points * f);
+  $("points").textContent = Math.round(R.points * f); $("rank").textContent = f < 1 ? "" : rankOf(R.points);
+  for (const i of [0, 1]) if ($("s" + i).children[1].dataset.who) showScore($("s" + i).children[1], f);
   document.querySelectorAll(".strip").forEach((s, c) => [...s.children].forEach((i, k, a) => i.classList.toggle("ok", !!R.channels[c].strip[k] && k < f * a.length)));
   for (const cv of $("cols").querySelectorAll("canvas")) {
     const g = cv.getContext("2d"), pts = R.channels[cv.dataset.c].points; g.clearRect(0, 0, 160, 160);
     g.strokeStyle = C.grid; g.lineWidth = 1; g.beginPath(); g.moveTo(80, 0); g.lineTo(80, 160); g.moveTo(0, 80); g.lineTo(160, 80); g.stroke();
-    g.lineWidth = 2; g.fillStyle = C.tx; g.strokeStyle = C.jam;
+    g.lineWidth = 3; g.fillStyle = C.tx; g.strokeStyle = C.jam;
     pts.slice(0, Math.round(pts.length * f)).forEach(([x, y, bad]) => {
-      x = 80 + Math.max(-1.9, Math.min(1.9, x)) * 40; y = 80 - Math.max(-1.9, Math.min(1.9, y)) * 40;
+      x = Math.round((80 + Math.max(-1.9, Math.min(1.9, x)) * 40) / 4) * 4; y = Math.round((80 - Math.max(-1.9, Math.min(1.9, y)) * 40) / 4) * 4;
       if (bad) { g.beginPath(); g.moveTo(x - 3, y - 3); g.lineTo(x + 3, y + 3); g.moveTo(x + 3, y - 3); g.lineTo(x - 3, y + 3); g.stroke(); }
-      else g.fillRect(x - 2, y - 2, 4, 4);
+      else g.fillRect(x - 2, y - 2, 5, 5);
     });
   }
 }
@@ -210,6 +218,7 @@ function updateReveal() {
 function over() {
   const [a, b] = [S.scores[S.you], S.scores[1 - S.you]], foe = S.names[1 - S.you];
   $("winner").textContent = a === b ? "Dead heat" : a > b ? `You win by ${a - b}` : `${foe} wins by ${b - a}`;
+  if (!celebrated) { celebrated = true; scrollTo(0, 0); a >= b ? Sound.win() : Sound.lose(); }
   const sum = (l, p) => S.history.filter(h => h.stint >> 1 === l && h.tx === p).map(h => h.points);
   const t = $("final"); t.replaceChildren();
   const row = (parent, tag, cells) => { const r = parent.appendChild(document.createElement("tr")); for (const c of cells) r.appendChild(document.createElement(tag)).textContent = c; };
@@ -221,67 +230,68 @@ function over() {
   $("rematchInfo").textContent = !S.online[1 - S.you] ? `${foe} has left the room.` : S.ready[S.you] ? `Waiting for ${foe}.` : S.ready[1 - S.you] ? `${foe} wants a rematch.` : "";
 }
 
-/* ---------- spectrum screen ---------- */
-const LO = -10;
+/* ---------- spectrum screen: an LED wall of square blocks ---------- */
+const LO = -10, HI = 36;
 function spectrum(cv, d) {
   const r = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight; if (!w) return;
   if (cv.width !== Math.round(w * r) || cv.height !== Math.round(h * r)) { cv.width = w * r; cv.height = h * r; }
-  const HI = d.hi || 36, g = cv.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
-  const x0 = d.axis ? (w < 560 ? 0 : 38) : 0, W = w - x0, cw = W / 8, top = d.axis ? 8 : 0, base = h - (d.axis ? 24 : 0);
-  const Y = v => base - (Math.max(LO, Math.min(HI, v)) - LO) / (HI - LO) * (base - top);
-  g.font = "400 14px Barlow"; g.lineWidth = 1; g.strokeStyle = C.grid; g.fillStyle = C.text; g.textAlign = "right"; g.textBaseline = "middle";
-  for (let v = 0; v <= 30; v += 10) { g.beginPath(); g.moveTo(x0, Y(v)); g.lineTo(w, Y(v)); g.stroke(); if (x0) g.fillText(v === 30 ? "30 dB" : v, x0 - 6, Y(v)); }
-  for (let c = 0; c <= 8; c++) { g.beginPath(); g.moveTo(x0 + c * cw, top); g.lineTo(x0 + c * cw, base); g.stroke(); }
-  if (d.axis) { g.textAlign = "center"; for (let c = 0; c < 8; c++) g.fillText("ch " + (c + 1), x0 + (c + .5) * cw, h - 8); }
-  const shape = u => { const a = Math.abs(u - .5) * 2; return a < .62 ? 1 : a > .9 ? 0 : .5 + .5 * Math.cos(Math.PI * (a - .62) / .28); };
-  // one jittery trace; level is a function of channel giving linear power at the top of the hump
-  const trace = (level, color, fill, jit, only) => {
-    const step = 3; g.beginPath(); let open = false;
-    for (let x = 0; x <= W; x += step) {
-      const c = Math.min(7, Math.floor(x / cw)), s = shape(x / cw - c), p = level(c);
-      if (only && !p) { if (open) { g.lineTo(x0 + c * cw, base); open = false; } continue; }
-      const floor = lin(d.noise[c]), v = db((only ? 0 : floor) + p * s + 1e-3) + (Math.random() - .5) * jit;
-      if (!open) { g.moveTo(x0 + x, only ? base : Y(v)); open = true; }
-      g.lineTo(x0 + x, Y(v));
+  const g = cv.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+  const small = w < 560, B = small ? 4 : 6, x0 = small ? 0 : 44, W = w - x0, cw = W / 8, top = 6, base = h - 26;
+  const snap = y => base - Math.round((base - y) / B) * B;
+  const Y = v => snap(base - (Math.max(LO, Math.min(HI, v)) - LO) / (HI - LO) * (base - top));
+  g.font = "400 19px Jersey"; g.textBaseline = "middle"; g.fillStyle = C.grid;
+  for (let v = 0; v <= 30; v += 10) for (let x = x0; x < w; x += B * 3) g.fillRect(x, Y(v), B / 2, 2);
+  for (let c = 1; c < 8; c++) for (let y = top; y < base; y += B * 2) g.fillRect(x0 + c * cw - 1, y, 2, B / 2);
+  g.fillStyle = C.text; g.textAlign = "right";
+  if (x0) for (let v = 0; v <= 30; v += 10) g.fillText(v === 30 ? "30 dB" : v, x0 - 6, Y(v));
+  g.textAlign = "center"; for (let c = 0; c < 8; c++) g.fillText((small ? "" : "ch ") + (c + 1), x0 + (c + .5) * cw, h - 10);
+
+  // Each hump is a row of LED columns. `level` gives linear power for a channel.
+  const humps = (level, color, jitter) => {
+    for (let c = 0; c < 8; c++) {
+      const p = level(c); if (!p) continue;
+      const n = Math.floor(cw * .84 / B), left = x0 + c * cw + (cw - n * B) / 2;
+      for (let i = 0; i < n; i++) {
+        const edge = Math.min(i, n - 1 - i), y = Y(db(p) - (edge < 3 ? [14, 6, 2][edge] : 0) + (Math.random() - .5) * jitter);
+        g.fillStyle = color; g.globalAlpha = .34;
+        for (let k = y + B; k < base; k += B) g.fillRect(left + i * B, k, B - 1, B - 1);
+        g.globalAlpha = 1; g.fillRect(left + i * B, y, B - 1, B - 1);
+      }
     }
-    if (only && open) g.lineTo(x0 + W, base);
-    if (fill) { g.globalAlpha = .28; g.fillStyle = color; g.fill(); g.globalAlpha = 1; }
-    g.strokeStyle = color; g.lineWidth = 1.6; g.stroke();
   };
-  trace(() => 0, C.trace, false, 2.4);
-  if (d.tx) trace(c => d.tx[c] * lin(d.txDb), C.tx, true, 1.6, true);
-  if (d.jam) trace(c => d.jam[c] * lin(d.jamDb), C.jam, true, d.pulsed ? 7 : 2.4, true);
-  if (d.ghost) { g.setLineDash([5, 4]); g.strokeStyle = C.tx; g.lineWidth = 2;
-    d.ghost.forEach((t, c) => { if (t) g.strokeRect(x0 + c * cw + cw * .12, Y(db(t) + d.txDb), cw * .76, base - Y(db(t) + d.txDb)); }); g.setLineDash([]); }
-  if (d.need != null) { g.setLineDash([7, 5]); g.strokeStyle = "#fff"; g.lineWidth = 2;
-    d.tx.forEach((t, c) => { if (!t) return; const y = Y(db(lin(d.noise[c]) + (d.jam ? d.jam[c] * lin(d.jamDb) : 0)) + d.need); g.beginPath(); g.moveTo(x0 + c * cw + 4, y); g.lineTo(x0 + (c + 1) * cw - 4, y); g.stroke(); }); g.setLineDash([]); }
+  if (d.tx) humps(c => d.tx[c] * lin(d.txDb), C.tx, 1.6);
+  if (d.jam) humps(c => d.jam[c] * lin(d.jamDb), C.jam, d.pulsed ? 9 : 2.6);
+  g.fillStyle = C.trace;
+  for (let x = 0; x < W - 1; x += B) g.fillRect(x0 + x, Y(d.noise[Math.min(7, Math.floor(x / cw))] + (Math.random() - .5) * 3), B - 1, B - 1);
+  if (d.ghost) d.ghost.forEach((n, c) => {                       // scan result: a dotted yellow outline
+    if (!n) return; g.fillStyle = C.tx; const l = x0 + c * cw + cw * .1, rr = l + cw * .8, y = Y(db(n) + d.txDb);
+    for (let x = l; x < rr; x += B * 2) g.fillRect(x, y, B, B / 2);
+    for (let k = y; k < base; k += B * 2) { g.fillRect(l, k, B / 2, B); g.fillRect(rr - B / 2, k, B / 2, B); }
+  });
+  if (d.need != null) { g.fillStyle = "#fff"; d.tx.forEach((n, c) => {
+    if (!n) return; const y = Y(db(lin(d.noise[c]) + (d.jam ? d.jam[c] * lin(d.jamDb) : 0)) + d.need);
+    for (let x = x0 + c * cw + 4; x < x0 + (c + 1) * cw - B * 2; x += B * 3) g.fillRect(x, y, B * 2, 4); }); }
 }
 
-const demo = { noise: [1, -2, 3, 0, -3, 2, -1, 1], tx: [0, 0, 0, 0, 0, 0, 0, 0], jam: [0, 0, 0, 0, 0, 0, 0, 0], txDb: 16, jamDb: 15, hi: 46 };
-let demoAt = 0, drawn = 0, shownF = 1;
+let drawn = 0, lastTick = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  if (now - drawn < 66) return; drawn = now;
-  if (!$("home").hidden) {
-    if (still.matches && demoAt) return;
-    if (now - demoAt > 2600 || !demoAt) { demoAt = now;
-      const pick = n => { const a = Array(8).fill(0); while (n--) a[Math.random() * 8 | 0]++; return a; }; demo.tx = pick(7); demo.jam = pick(5); }
-    spectrum($("heroScreen"), demo);
-  } else if (!$("game").hidden && S) {
-    const left = Math.max(0, Math.ceil((endsAt - now) / 1000));
-    const base = { axis: true, noise: S.noise, txDb: S.link.txDb, jamDb: S.link.jamDb };
-    if (S.phase === "plan") {
-      $("clock").textContent = left; $("clock").classList.toggle("low", left <= 8);
-      if (amTx()) Object.assign(base, { tx: cfg.tokens, need: cfg.mode === "spread" ? null : need[cfg.mod][cfg.code] });
-      else Object.assign(base, { jam: cfg.tokens, pulsed: cfg.mode === "pulsed", ghost: S.scan });
-    } else {
-      const R = S.report, f = still.matches ? 1 : Math.min(1, (now - revealAt) / 1800);
-      if (f < 1 || shownF < 1) paintReveal(f); shownF = f; if (f === 1 && $("points").textContent != R.points) paintReveal(1);
-      Object.assign(base, { tx: R.tx.tokens, jam: R.jam.tokens, pulsed: R.jam.mode === "pulsed", need: R.tx.mode === "spread" ? null : need[R.tx.mod][R.tx.code] });
-      $("readyInfo").textContent = (S.ready[S.you] ? `Waiting for ${S.names[1 - S.you]}. ` : "") + `Continues by itself in ${left} s.`;
-    }
-    spectrum($("screen"), base);
+  if (now - drawn < 80 || $("game").hidden || !S) return; drawn = now;
+  const left = Math.max(0, Math.ceil((endsAt - now) / 1000));
+  const base = { noise: S.noise, txDb: S.link.txDb, jamDb: S.link.jamDb };
+  if (S.phase === "plan") {
+    $("clock").textContent = left; $("clock").classList.toggle("low", left <= 8);
+    $("fuse").style.width = Math.max(0, Math.min(100, (endsAt - now) / fuseMs * 100)) + "%";
+    if (left <= 5 && left > 0 && left !== lastTick && !S.locked[S.you]) Sound.tick(); lastTick = left;
+    if (amTx()) Object.assign(base, { tx: cfg.tokens, need: cfg.mode === "spread" ? null : need[cfg.mod][cfg.code] });
+    else Object.assign(base, { jam: cfg.tokens, pulsed: cfg.mode === "pulsed", ghost: S.scan });
+  } else {
+    const R = S.report, f = still.matches ? 1 : Math.min(1, (now - revealAt) / 2300);
+    if (f < 1 || shownF < 1) paintReveal(f); shownF = f; if (f === 1 && $("points").textContent != R.points) paintReveal(1);
+    Object.assign(base, { tx: R.tx.tokens, jam: R.jam.tokens, pulsed: R.jam.mode === "pulsed", need: R.tx.mode === "spread" ? null : need[R.tx.mod][R.tx.code] });
+    $("readyInfo").textContent = (S.ready[S.you] ? `Waiting for ${S.names[1 - S.you]}. ` : "") + `Continues by itself in ${left} s.`;
   }
+  spectrum($("screen"), base);
 }
 
 /* ---------- input ---------- */
@@ -299,8 +309,10 @@ $("copyBtn").onclick = async () => {
 };
 $("cols").onclick = e => { const b = e.target.closest(".tok"); if (b) addToken(+b.parentElement.dataset.c, +b.dataset.d); };
 $("screen").onclick = e => { const w = $("screen").clientWidth, x0 = w < 560 ? 0 : 38, c = Math.floor((e.offsetX - x0) / (w - x0) * 8); if (c >= 0 && c < 8) addToken(c, e.shiftKey ? -1 : 1); };
-$("lockBtn").onclick = () => S.locked[S.you] ? act("unlock") : act("lock", { cfg });
-$("scanBtn").onclick = () => act("scan");
+$("lockBtn").onclick = () => { Sound.lock(); S.locked[S.you] ? act("unlock") : act("lock", { cfg }); };
+$("scanBtn").onclick = () => { Sound.scan(); act("scan"); };
+const soundLabel = () => { $("soundBtn").textContent = Sound.on ? "Sound on" : "Sound off"; };
+$("soundBtn").onclick = () => { Sound.toggle(); soundLabel(); }; soundLabel();
 $("readyBtn").onclick = () => act("ready");
 $("rematchBtn").onclick = () => send({ t: "rematch" });
 $("homeBtn").onclick = () => { store.set(null); location.href = location.pathname; };
