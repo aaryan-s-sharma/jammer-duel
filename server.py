@@ -263,7 +263,9 @@ class Room:
 
     def bot_tx(self):
         if self.mix is None or self.rng.random() < self.level["slip"]:
-            how = list(e.LOADOUTS.values())[self.rng.integers(len(e.LOADOUTS))]
+            # The easy bot picks any loadout. The hard one's instinct is the sensible one.
+            names = list(e.LOADOUTS) if self.level["slip"] == 1 else [self.env.link.start]
+            how = e.LOADOUTS[names[self.rng.integers(len(names))]]
             return e.TxConfig(e.random_tx(self.env, self.rng).tokens, *how)
         txs, odds, _, _ = self.mix
         return txs[self.rng.choice(len(txs), p=odds)]
