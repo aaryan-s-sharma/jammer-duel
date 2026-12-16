@@ -210,6 +210,7 @@ function goldStory(R) {
   if (sent && R.stolen > R.goldBonus) return ["jam", `Gold stolen! +${R.stolen}`, `${j} stopped channel ${g + 1} and takes the points.`, "steal"];
   if (sent && R.goldBonus > 0) return ["tx", `Gold banked! +${R.goldBonus} bonus`, R.stolen ? `${j} still grabbed ${R.stolen} of it.` : hit ? "Straight through the jamming." : `${j} left it wide open.`, "coin"];
   if (sent) return ["", "Gold missed", "It was on the gold, but nothing extra got through.", ""];
+  if (R.tx.mode === "spread" && R.tx.tokens[g]) return ["", "Gold skipped", `${t} went with Swarm, so there was nothing to win or steal.`, ""];
   if (hit) return ["tx", "Bluffed!", `${j} spent ${plural(R.jam.tokens[g], "token")} guarding gold nobody sent.`, "coin"];
   return ["", "Gold untouched", "Nobody went for it.", ""];
 }
