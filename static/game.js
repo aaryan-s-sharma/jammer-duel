@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const C = { grid: "#2c2350", trace: "#9a8fd6", tx: "#ffd23f", jam: "#ff5c96", text: "#b3a9da", gold: "#ff9a2e" };
+const C = { grid: "rgba(144,140,170,.14)", trace: "#c4a7e7", tx: "#9ccfd8", jam: "#eb6f92", text: "#6e6a86", gold: "#f6c177" };
 const RANKS = [[0, "Dead air"], [1, "Mostly static"], [50, "Weak signal"], [95, "Solid copy"], [140, "Loud and clear"], [200, "Full bars!"]];
 const rankOf = p => RANKS.filter(([min]) => p >= min).pop()[1];
 const BITS = { BPSK: 1, QPSK: 2, "16QAM": 4, "64QAM": 6 };
@@ -188,14 +188,14 @@ function updatePlan() {
     if (s.dataset.k === "mod") s.textContent = `${need[s.dataset.v][cfg.code].toFixed(0)} dB`;
     if (s.dataset.k === "code") s.textContent = { none: "full speed", hamming: "57% speed", rep3: "33% speed" }[s.dataset.v];
   }
-  $("estimate").textContent = tx ? estimate() : S.scan ? "The yellow outline shows where their power was when you scanned." :
+  $("estimate").textContent = tx ? estimate() : S.scan ? "The dashed outline shows where their power was when you scanned." :
     "Pulse when your noise looks too light. Stay steady once it is heavy.";
   $("scanBtn").hidden = tx; $("scanBtn").disabled = !S.scanLeft || mine;
   $("scanBtn").textContent = S.scanLeft ? "Scan the transmitter" : "Scan used this turn";
   $("lockBtn").textContent = mine ? "Unlock and change" : "Lock in";
   $("foe").textContent = S.locked[1 - S.you] ? `${foe} is locked in` : `${foe} is choosing`;
-  $("legend").textContent = tx ? "Keep yellow above the white line. Violet is background noise, so low violet means a quiet channel."
-    : "Pink is your jamming. Low violet means a quiet channel, which is where they'd like to be.";
+  $("legend").textContent = tx ? "Keep your signal above the dashed line. The thin lilac line is background noise: low means a quiet channel."
+    : "Rose is your jamming. Where the lilac noise line is low, the channel is quiet, and that's where they'd like to be.";
 }
 
 /* ---------- reveal ---------- */
@@ -230,8 +230,8 @@ function buildReveal() {
   $("alert").hidden = true; $("tokens").innerHTML = "";
   $("brief").textContent = R.sent ? `${Math.round(100 * R.bits / R.sent)}% of the data got through.` : "Nothing was sent.";
   $("pointsFor").textContent = `for ${S.names[S.tx]}. Around 100 is an even burst.`;
-  $("legend").textContent = R.tx.mode === "spread" ? "Each square is what one channel received. Neat dots are clean, pink crosses are errors. All copies are combined."
-    : "Each square is what that channel received. Neat dots are clean, pink crosses are errors. Yellow blocks are packets that made it.";
+  $("legend").textContent = R.tx.mode === "spread" ? "Each square is what one channel received. Neat dots are clean, rose dots are errors. All copies are combined."
+    : "Each square is what that channel received. Neat dots are clean, rose dots are errors. Filled squares are packets that made it.";
   paintReveal(0); Scene.burst(R, S.gold);
 }
 function paintReveal(f) {
@@ -241,13 +241,12 @@ function paintReveal(f) {
   document.querySelectorAll(".strip").forEach((s, c) => [...s.children].forEach((i, k, a) => i.classList.toggle("ok", !!R.channels[c].strip[k] && k < f * a.length)));
   for (const cv of $("cols").querySelectorAll("canvas")) {
     const g = cv.getContext("2d"), pts = R.channels[cv.dataset.c].points; g.clearRect(0, 0, 160, 160);
-    g.strokeStyle = C.grid; g.lineWidth = 1; g.beginPath(); g.moveTo(80, 0); g.lineTo(80, 160); g.moveTo(0, 80); g.lineTo(160, 80); g.stroke();
-    g.lineWidth = 3; g.fillStyle = C.tx; g.strokeStyle = C.jam;
+    g.strokeStyle = C.grid; g.lineWidth = 1.5; g.beginPath(); g.moveTo(80, 8); g.lineTo(80, 152); g.moveTo(8, 80); g.lineTo(152, 80); g.stroke();
     pts.slice(0, Math.round(pts.length * f)).forEach(([x, y, bad]) => {
-      x = Math.round((80 + Math.max(-1.9, Math.min(1.9, x)) * 40) / 4) * 4; y = Math.round((80 - Math.max(-1.9, Math.min(1.9, y)) * 40) / 4) * 4;
-      if (bad) { g.beginPath(); g.moveTo(x - 3, y - 3); g.lineTo(x + 3, y + 3); g.moveTo(x + 3, y - 3); g.lineTo(x - 3, y + 3); g.stroke(); }
-      else g.fillRect(x - 2, y - 2, 5, 5);
-    });
+      x = 80 + Math.max(-1.9, Math.min(1.9, x)) * 38; y = 80 - Math.max(-1.9, Math.min(1.9, y)) * 38;
+      g.fillStyle = bad ? C.jam : C.tx; g.globalAlpha = bad ? .9 : .7;
+      g.beginPath(); g.arc(x, y, bad ? 3 : 2.6, 0, 6.3); g.fill();
+    }); g.globalAlpha = 1;
   }
 }
 let told = null;
@@ -281,52 +280,58 @@ function over() {
   $("rematchInfo").textContent = !S.online[1 - S.you] ? `${foe} has left the room.` : S.ready[S.you] ? `Waiting for ${foe}.` : S.ready[1 - S.you] ? `${foe} wants a rematch.` : "";
 }
 
-/* ---------- spectrum screen: an LED wall of square blocks ---------- */
+/* ---------- spectrum screen: smooth curves on a quiet grid ---------- */
 const LO = -10, HI = 36;
+const smooth = u => { const e = Math.min(u, 1 - u); return e < .1 ? 0 : e > .26 ? 1 : .5 - .5 * Math.cos(Math.PI * (e - .1) / .16); };
 function spectrum(cv, d) {
   const r = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight; if (!w) return;
   if (cv.width !== Math.round(w * r) || cv.height !== Math.round(h * r)) { cv.width = w * r; cv.height = h * r; }
   const g = cv.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
-  const small = w < 560, B = small ? 4 : 6, x0 = small ? 0 : 44, W = w - x0, cw = W / 8, top = 6, base = h - 26;
-  const snap = y => base - Math.round((base - y) / B) * B;
-  const Y = v => snap(base - (Math.max(LO, Math.min(HI, v)) - LO) / (HI - LO) * (base - top));
-  g.font = "400 19px Jersey"; g.textBaseline = "middle"; g.fillStyle = C.grid;
-  for (let v = 0; v <= 30; v += 10) for (let x = x0; x < w; x += B * 3) g.fillRect(x, Y(v), B / 2, 2);
-  for (let c = 1; c < 8; c++) for (let y = top; y < base; y += B * 2) g.fillRect(x0 + c * cw - 1, y, 2, B / 2);
+  const small = w < 560, x0 = small ? 0 : 40, W = w - x0, cw = W / 8, top = 10, base = h - 24;
+  const Y = v => base - (Math.max(LO, Math.min(HI, v)) - LO) / (HI - LO) * (base - top);
+  g.lineCap = g.lineJoin = "round";
+  g.font = "500 12px Inter, -apple-system, 'Segoe UI', sans-serif"; g.textBaseline = "middle";
+  g.strokeStyle = C.grid; g.lineWidth = 1;
+  for (let v = 0; v <= 30; v += 10) { g.beginPath(); g.moveTo(x0, Y(v) + .5); g.lineTo(w, Y(v) + .5); g.stroke(); }
   g.fillStyle = C.text; g.textAlign = "right";
-  if (x0) for (let v = 0; v <= 30; v += 10) g.fillText(v === 30 ? "30 dB" : v, x0 - 6, Y(v));
-  g.textAlign = "center"; for (let c = 0; c < 8; c++) g.fillText((small ? "" : "ch ") + (c + 1), x0 + (c + .5) * cw, h - 10);
+  if (x0) for (let v = 0; v <= 30; v += 10) g.fillText(v === 30 ? "30 dB" : v, x0 - 8, Y(v));
+  g.textAlign = "center"; for (let c = 0; c < 8; c++) g.fillText((small ? "" : "ch ") + (c + 1), x0 + (c + .5) * cw, h - 9);
 
-  if (d.gold >= 0) {                                             // the golden channel shimmers
-    const l = Math.round(x0 + d.gold * cw), beat = Math.floor(performance.now() / 160);
-    g.fillStyle = C.gold; g.globalAlpha = .13; g.fillRect(l, top, cw, base - top); g.globalAlpha = 1;
-    for (let k = 0, y = top; y < base; y += B * 2, k++) if ((k + beat) % 4) { g.fillRect(l, y, B / 2, B); g.fillRect(l + cw - B / 2, y, B / 2, B); }
+  if (d.gold >= 0) {                                             // the golden channel: a soft band
+    const l = x0 + d.gold * cw, grad = g.createLinearGradient(0, top, 0, base);
+    grad.addColorStop(0, "rgba(246,193,119,.09)"); grad.addColorStop(1, "rgba(246,193,119,0)");
+    g.fillStyle = grad; g.fillRect(l + 3, top, cw - 6, base - top);
+    g.fillStyle = C.gold; g.fillRect(l + cw * .3, top - 4, cw * .4, 2);
   }
-  // Each hump is a row of LED columns. `level` gives linear power for a channel.
-  const humps = (level, color, jitter) => {
+  // One smooth hump per powered channel. `level` gives linear power for a channel.
+  const humps = (level, color, wobble) => {
     for (let c = 0; c < 8; c++) {
       const p = level(c); if (!p) continue;
-      const n = Math.floor(cw * .84 / B), left = x0 + c * cw + (cw - n * B) / 2;
-      for (let i = 0; i < n; i++) {
-        const edge = Math.min(i, n - 1 - i), y = Y(db(p) - (edge < 3 ? [14, 6, 2][edge] : 0) + (Math.random() - .5) * jitter);
-        g.fillStyle = color; g.globalAlpha = .34;
-        for (let k = y + B; k < base; k += B) g.fillRect(left + i * B, k, B - 1, B - 1);
-        g.globalAlpha = 1; g.fillRect(left + i * B, y, B - 1, B - 1);
+      const l = x0 + c * cw, peak = db(p), grad = g.createLinearGradient(0, Y(peak), 0, base);
+      grad.addColorStop(0, color + "66"); grad.addColorStop(1, color + "08");
+      g.beginPath(); g.moveTo(l, base);
+      for (let i = 0; i <= 40; i++) {
+        const u = i / 40, s = smooth(u), jig = s > .98 ? (Math.random() - .5) * wobble : 0;
+        g.lineTo(l + u * cw, Y(LO + (peak - LO) * s + jig));
       }
+      g.lineTo(l + cw, base); g.fillStyle = grad; g.fill();
+      g.strokeStyle = color; g.lineWidth = 2; g.stroke();
     }
   };
-  if (d.tx) humps(c => d.tx[c] * lin(d.txDb), C.tx, 1.6);
-  if (d.jam) humps(c => d.jam[c] * lin(d.jamDb), C.jam, d.pulsed ? 9 : 2.6);
-  g.fillStyle = C.trace;
-  for (let x = 0; x < W - 1; x += B) g.fillRect(x0 + x, Y(d.noise[Math.min(7, Math.floor(x / cw))] + (Math.random() - .5) * 3), B - 1, B - 1);
-  if (d.ghost) d.ghost.forEach((n, c) => {                       // scan result: a dotted yellow outline
-    if (!n) return; g.fillStyle = C.tx; const l = x0 + c * cw + cw * .1, rr = l + cw * .8, y = Y(db(n) + d.txDb);
-    for (let x = l; x < rr; x += B * 2) g.fillRect(x, y, B, B / 2);
-    for (let k = y; k < base; k += B * 2) { g.fillRect(l, k, B / 2, B); g.fillRect(rr - B / 2, k, B / 2, B); }
+  if (d.tx) humps(c => d.tx[c] * lin(d.txDb), C.tx, .6);
+  if (d.jam) humps(c => d.jam[c] * lin(d.jamDb), C.jam, d.pulsed ? 5 : 1);
+  g.strokeStyle = C.trace; g.lineWidth = 1.5; g.globalAlpha = .75; g.beginPath();   // background noise floor
+  for (let x = 0; x <= W; x += 3) { const c = Math.min(7, Math.floor(x / cw)); g[x ? "lineTo" : "moveTo"](x0 + x, Y(d.noise[c] + (Math.random() - .5) * 1.2)); }
+  g.stroke(); g.globalAlpha = 1;
+  g.setLineDash([5, 5]);
+  if (d.ghost) d.ghost.forEach((n, c) => {                       // scan result: a dashed outline
+    if (!n) return; const l = x0 + c * cw + cw * .14, rr = x0 + (c + 1) * cw - cw * .14, y = Y(db(n) + d.txDb);
+    g.strokeStyle = C.tx; g.lineWidth = 1.5; g.strokeRect(l, y, rr - l, base - y);
   });
-  if (d.need != null) { g.fillStyle = "#fff"; d.tx.forEach((n, c) => {
+  if (d.need != null) { g.strokeStyle = "rgba(255,255,255,.85)"; g.lineWidth = 1.5; d.tx.forEach((n, c) => {
     if (!n) return; const y = Y(db(lin(d.noise[c]) + (d.jam ? d.jam[c] * lin(d.jamDb) : 0)) + d.need);
-    for (let x = x0 + c * cw + 4; x < x0 + (c + 1) * cw - B * 2; x += B * 3) g.fillRect(x, y, B * 2, 4); }); }
+    g.beginPath(); g.moveTo(x0 + c * cw + cw * .12, y); g.lineTo(x0 + (c + 1) * cw - cw * .12, y); g.stroke(); }); }
+  g.setLineDash([]);
 }
 
 let drawn = 0, lastTick = 0;
